@@ -14,7 +14,7 @@ import { UsageTrackingService } from '@/services/usageTrackingService'
 import { calculateMemoWritesUsage } from '@/lib/usageTrackingUtils'
 import { Project } from '@/entities/Project'
 import { Organization } from '@/entities/Organization'
-import { LLM_PROVIDER, WIKI_ASYNC_MODE } from '@/settings'
+import { LLM_PROVIDER, SUPPORTED_LLM_PROVIDERS, WIKI_ASYNC_MODE } from '@/settings'
 import { WikiCompilerService } from '@/services/wiki/wikiCompilerService'
 import { STUCK_RETRY_METADATA_RESET } from '@/memoProcessingServer/stuckMemoSweeper'
 
@@ -79,24 +79,32 @@ const runMemoProcessingAgents = async (em: EntityManager, memoUuid: string) => {
         return
     }
 
-    // Delete existing chunks and summaries before re-processing to prevent accumulation.
-    // Without this, repeated reprocessing creates duplicate chunks (root cause of DB bloat:
-    // 4.4M parent chunks for ~15K memos). Child chunks must be deleted before parent chunks
-    // to avoid FK constraint violations on parent_chunk_id.
-    const conn = em.getConnection()
-    await conn.execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [row.memo_uuid])
-    await conn.execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [row.memo_uuid])
-    await conn.execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [row.memo_uuid])
-    logger.info({ memoUuid: row.memo_uuid }, 'Cleared existing chunks and summaries before re-processing')
+    const content = row.content
 
-    const promises = [createMemoChunks(em, row.memo_uuid, row.project_id, row.content, row.title)]
+    // Re-processing replaces the memo's chunks and summary. Without deleting the old rows first,
+    // repeated reprocessing creates duplicate chunks (root cause of DB bloat: 4.4M parent chunks
+    // for ~15K memos). The delete and the re-insert run in one transaction so a failed attempt
+    // (e.g. embedding error) rolls the deletes back and keeps the previous chunks, instead of
+    // leaving the memo with none. Child chunks must be deleted before parent chunks to avoid FK
+    // constraint violations on parent_chunk_id.
+    await em.transactional(async (tx) => {
+        const conn = tx.getConnection()
+        const ctx = tx.getTransactionContext()
+        await conn.execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        await conn.execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        await conn.execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        logger.info({ memoUuid: row.memo_uuid }, 'Cleared existing chunks and summaries before re-processing')
 
-    if (['openai', 'anthropic', 'gemini', 'local'].includes(LLM_PROVIDER)) {
-        // promises.push(extractTagsFromMemo(em, row.memo_uuid, row.content, row.project_id))
-        promises.push(generateMemoSummary(em, row.memo_uuid, row.content, row.project_id))
-    }
+        const promises = [createMemoChunks(tx, row.memo_uuid, row.project_id, content, row.title)]
 
-    await Promise.all(promises)
+        // Summaries run for whichever provider settings.ts accepts, instead of a stale provider list.
+        if (SUPPORTED_LLM_PROVIDERS.includes(LLM_PROVIDER)) {
+            // promises.push(extractTagsFromMemo(tx, row.memo_uuid, content, row.project_id))
+            promises.push(generateMemoSummary(tx, row.memo_uuid, content, row.project_id))
+        }
+
+        await Promise.all(promises)
+    })
 }
 
 export const processMemo = async (em: EntityManager, memoUuid: string) => {
