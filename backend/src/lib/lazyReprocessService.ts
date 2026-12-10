@@ -1,7 +1,7 @@
 import { DI } from '@/di'
 import { logger } from '@/lib/logger'
-import { Memo } from '@/entities/Memo'
 import { sendMemoForAsyncProcessing } from '@/lib/createMemoUtils'
+import { CONTEXTUAL_RETRIEVAL_ENABLED } from '@/memoProcessingServer/memoOperations'
 
 /**
  * Lazy Reprocessing Service
@@ -34,7 +34,9 @@ interface LazyReprocessResult {
  * @returns Result of the lazy reprocessing check
  */
 export async function checkAndQueueLazyReprocess(memoUuids: string[], projectId: string): Promise<LazyReprocessResult> {
-    if (!LAZY_REPROCESS_ENABLED || memoUuids.length === 0) {
+    // Reprocessing only ever clears `contextual_retrieval_applied` when contextual retrieval is on.
+    // With it off, processMemo records false for every memo, so re-queueing would never converge.
+    if (!LAZY_REPROCESS_ENABLED || !CONTEXTUAL_RETRIEVAL_ENABLED || memoUuids.length === 0) {
         return {
             checkedCount: 0,
             needsReprocessCount: 0,
@@ -47,20 +49,20 @@ export async function checkAndQueueLazyReprocess(memoUuids: string[], projectId:
         // Deduplicate memo UUIDs
         const uniqueMemoUuids = [...new Set(memoUuids)]
 
-        // Query memos that need reprocessing (contextual_retrieval_applied is false or not set)
-        // Format UUIDs as PostgreSQL array literal to avoid ANY() parameter expansion issues
-        const uuidArrayLiteral = `ARRAY[${uniqueMemoUuids.map((uuid) => `'${uuid}'`).join(', ')}]::uuid[]`
+        // Only fully processed memos are candidates: pending/processing memos are already queued, and
+        // error memos are handled by the stuck-memo sweeper.
         const memosNeedingReprocess = await DI.em
             .getConnection()
             .execute<Array<{ uuid: string; title: string | null }>>(
                 `SELECT uuid, title 
              FROM skald_memo 
-             WHERE uuid = ANY(${uuidArrayLiteral}) 
+             WHERE uuid = ANY(?::uuid[]) 
                AND project_id = ?
+               AND processing_status = 'processed'
                AND (metadata->>'contextual_retrieval_applied' IS NULL 
                     OR (metadata->>'contextual_retrieval_applied')::boolean = false)
              LIMIT ?`,
-                [projectId, LAZY_REPROCESS_MAX_BATCH_SIZE]
+                [uniqueMemoUuids, projectId, LAZY_REPROCESS_MAX_BATCH_SIZE]
             )
 
         const checkedCount = uniqueMemoUuids.length
@@ -92,20 +94,23 @@ export async function checkAndQueueLazyReprocess(memoUuids: string[], projectId:
                     continue
                 }
 
-                // Delete existing chunks and summaries for clean reprocessing
-                await DI.em.getConnection().execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [memo.uuid])
-                await DI.em.getConnection().execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [memo.uuid])
-                await DI.em.getConnection().execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [memo.uuid])
-
-                // Reset processing status to trigger reprocessing
-                await DI.em.getConnection().execute(
+                // Claim the memo by moving it back to 'received' (the queued state); the conditional
+                // update keeps concurrent calls from queueing the same memo twice. Chunks are cleared
+                // by the memo processor itself right before it reprocesses, so search keeps working
+                // while the memo waits in the queue.
+                const claimed = await DI.em.getConnection().execute<Array<{ uuid: string }>>(
                     `UPDATE skald_memo
                      SET processing_status = 'received',
                          processing_completed_at = NULL,
                          processing_error = NULL
-                     WHERE uuid = ?`,
+                     WHERE uuid = ?
+                       AND processing_status = 'processed'
+                     RETURNING uuid`,
                     [memo.uuid]
                 )
+                if (claimed.length === 0) {
+                    continue
+                }
 
                 // Queue for async processing
                 await sendMemoForAsyncProcessing(memo)
