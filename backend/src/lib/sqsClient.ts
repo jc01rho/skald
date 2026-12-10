@@ -2,6 +2,7 @@ import {
     SQSClient,
     ReceiveMessageCommand,
     DeleteMessageCommand,
+    ChangeMessageVisibilityCommand,
     Message,
     SendMessageCommand,
     SendMessageCommandOutput,
@@ -10,7 +11,16 @@ import { AWS_REGION, SQS_QUEUE_URL } from '@/settings'
 
 const MAX_MESSAGES = 10
 const WAIT_TIME_SECONDS = 1
-const VISIBILITY_TIMEOUT = 60
+
+/**
+ * Memo processing (document extraction + LLM calls) routinely runs longer than a minute,
+ * so the default visibility timeout must be long enough to avoid a second delivery of the
+ * same message while the first one is still being processed.
+ */
+export const SQS_VISIBILITY_TIMEOUT_SECONDS = (() => {
+    const parsed = parseInt(process.env.SQS_VISIBILITY_TIMEOUT_SECONDS || '')
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 900
+})()
 
 let sqsClient: SQSClient | null = null
 
@@ -37,7 +47,7 @@ export const receiveMessagesForQueue = async (queueUrl: string | undefined) => {
         QueueUrl: queueUrl,
         MaxNumberOfMessages: MAX_MESSAGES,
         WaitTimeSeconds: WAIT_TIME_SECONDS,
-        VisibilityTimeout: VISIBILITY_TIMEOUT,
+        VisibilityTimeout: SQS_VISIBILITY_TIMEOUT_SECONDS,
     })
     return await _sqsClient.send(command)
 }
@@ -54,6 +64,32 @@ export const deleteMessage = async (message: Message, queueUrl: string = SQS_QUE
         new DeleteMessageCommand({
             QueueUrl: queueUrl,
             ReceiptHandle: message.ReceiptHandle,
+        })
+    )
+}
+
+/**
+ * Extend the visibility timeout of an in-flight message (heartbeat) so a slow extraction is not
+ * delivered to another consumer while it is still being processed.
+ */
+export const changeMessageVisibility = async (
+    message: Message,
+    visibilityTimeoutSeconds: number = SQS_VISIBILITY_TIMEOUT_SECONDS,
+    queueUrl: string = SQS_QUEUE_URL || ''
+) => {
+    const _sqsClient = initSQSClient()
+    if (!queueUrl) {
+        throw new Error('Queue URL is required')
+    }
+    if (!message.ReceiptHandle) {
+        return
+    }
+
+    await _sqsClient.send(
+        new ChangeMessageVisibilityCommand({
+            QueueUrl: queueUrl,
+            ReceiptHandle: message.ReceiptHandle,
+            VisibilityTimeout: visibilityTimeoutSeconds,
         })
     )
 }
