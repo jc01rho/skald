@@ -24,6 +24,8 @@ interface RerankOptions {
     /**
      * Position of this batch in the caller's full candidate list, and that list's size. Only used by the
      * failure fallback so batched callers that merge and sort by score keep the global retrieval order.
+     * Returned `index` values stay batch-relative: batched callers must add `batchOffset` to each index
+     * exactly once when they map results back onto their own candidate list.
      */
     batchOffset?: number
     totalCount?: number

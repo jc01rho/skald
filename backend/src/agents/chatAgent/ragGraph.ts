@@ -1325,14 +1325,17 @@ async function rerankNode(state: typeof RAGState.State) {
         truncatedMetadataBatches.push(truncatedRerankMetadata.slice(i, i + batchSize))
     }
 
-    const results = (
-        await mapWithConcurrency(truncatedDataBatches, 3, async (batch, idx) =>
-            RerankService.rerank(searchQuery, batch, truncatedMetadataBatches[idx], {
-                batchOffset: idx * batchSize,
-                totalCount: truncatedRerankData.length,
-            })
-        )
-    ).flat()
+    const batchResults = await mapWithConcurrency(truncatedDataBatches, 3, async (batch, idx) =>
+        RerankService.rerank(searchQuery, batch, truncatedMetadataBatches[idx], {
+            batchOffset: idx * batchSize,
+            totalCount: truncatedRerankData.length,
+        })
+    )
+
+    // RerankService indexes results relative to the batch it was handed; translate to the global chunk position.
+    const results = batchResults.flatMap((batchResult, idx) =>
+        batchResult.map((result) => ({ ...result, index: idx * batchSize + result.index }))
+    )
 
     // sort and add embeddings to results for MMR
     results.sort((a, b) => b.relevance_score - a.relevance_score)
@@ -2058,6 +2061,7 @@ export const __testables__ = {
     hasStrongLiteralAnchorEvidence,
     buildLowConfidenceGuidance,
     vectorSearchNode,
+    rerankNode,
     wikiTraversalNode,
     buildWikiTraversalBlock,
 }
