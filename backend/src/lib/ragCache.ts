@@ -11,6 +11,9 @@ const responseCache = new Map<string, { data: string; expiry: number }>()
 const DEFAULT_TTL_MS = 5 * 60 * 1000 // 5 minutes
 const EMBEDDING_TTL_MS = 60 * 60 * 1000 // 1 hour (embeddings don't change)
 
+// Upper bound per in-memory fallback cache, so a deployment without REDIS_URL cannot grow them forever
+export const MEMORY_CACHE_MAX_ENTRIES = 500
+
 const CACHE_PREFIX = 'skald:rag:'
 
 function hashKey(key: string): string {
@@ -27,6 +30,44 @@ function cleanExpired(cache: Map<string, { data: any; expiry: number }>): void {
             cache.delete(key)
         }
     }
+}
+
+/**
+ * Store an entry in an in-memory fallback cache. Expired entries are dropped on insert and the
+ * least recently used keys (Map insertion order) are evicted so the cache stays bounded.
+ */
+function setMemoryEntry<T>(cache: Map<string, { data: T; expiry: number }>, key: string, data: T, ttlMs: number): void {
+    // Re-inserting moves the key to the end of the insertion order (most recently used)
+    cache.delete(key)
+    cache.set(key, { data, expiry: Date.now() + ttlMs })
+
+    if (cache.size <= MEMORY_CACHE_MAX_ENTRIES) return
+
+    cleanExpired(cache)
+    while (cache.size > MEMORY_CACHE_MAX_ENTRIES) {
+        const oldest = cache.keys().next()
+        if (oldest.done) break
+        cache.delete(oldest.value)
+    }
+}
+
+/**
+ * Read an entry from an in-memory fallback cache, dropping it when expired and marking it as the
+ * most recently used entry otherwise.
+ */
+function getMemoryEntry<T>(cache: Map<string, { data: T; expiry: number }>, key: string): T | null {
+    const entry = cache.get(key)
+
+    if (!entry) return null
+
+    if (isExpired(entry.expiry)) {
+        cache.delete(key)
+        return null
+    }
+
+    cache.delete(key)
+    cache.set(key, entry)
+    return entry.data
 }
 
 /**
@@ -63,10 +104,7 @@ export async function cacheEmbedding(
         return
     }
 
-    embeddingCache.set(key, {
-        data: embedding,
-        expiry: Date.now() + ttlMs,
-    })
+    setMemoryEntry(embeddingCache, key, embedding, ttlMs)
     logger.debug({ text: text.slice(0, 50), backend: 'memory' }, 'Cached embedding')
 }
 
@@ -85,17 +123,12 @@ export async function getCachedEmbedding(text: string): Promise<number[] | null>
         return null
     }
 
-    const cached = embeddingCache.get(key)
+    const cached = getMemoryEntry(embeddingCache, key)
 
-    if (!cached) return null
-
-    if (isExpired(cached.expiry)) {
-        embeddingCache.delete(key)
-        return null
-    }
+    if (cached === null) return null
 
     logger.debug({ text: text.slice(0, 50), backend: 'memory' }, 'Embedding cache hit')
-    return cached.data
+    return cached
 }
 
 /**
@@ -117,10 +150,7 @@ export async function cacheSearchResults(
         return
     }
 
-    searchCache.set(cacheKey, {
-        data: results,
-        expiry: Date.now() + ttlMs,
-    })
+    setMemoryEntry(searchCache, cacheKey, results, ttlMs)
     logger.debug({ query: query.slice(0, 50), backend: 'memory' }, 'Cached search results')
 }
 
@@ -140,17 +170,12 @@ export async function getCachedSearchResults(query: string, filters: Record<stri
         return null
     }
 
-    const cached = searchCache.get(cacheKey)
+    const cached = getMemoryEntry(searchCache, cacheKey)
 
-    if (!cached) return null
-
-    if (isExpired(cached.expiry)) {
-        searchCache.delete(cacheKey)
-        return null
-    }
+    if (cached === null) return null
 
     logger.debug({ query: query.slice(0, 50), backend: 'memory' }, 'Search cache hit')
-    return cached.data
+    return cached
 }
 
 /**
@@ -171,10 +196,7 @@ export async function cacheResponse(
         return
     }
 
-    responseCache.set(key, {
-        data: response,
-        expiry: Date.now() + ttlMs,
-    })
+    setMemoryEntry(responseCache, key, response, ttlMs)
     logger.debug({ queryHash, backend: 'memory' }, 'Cached response')
 }
 
@@ -194,17 +216,12 @@ export async function getCachedResponse(queryHash: string): Promise<string | nul
         return null
     }
 
-    const cached = responseCache.get(key)
+    const cached = getMemoryEntry(responseCache, key)
 
-    if (!cached) return null
-
-    if (isExpired(cached.expiry)) {
-        responseCache.delete(key)
-        return null
-    }
+    if (cached === null) return null
 
     logger.debug({ queryHash, backend: 'memory' }, 'Response cache hit')
-    return cached.data
+    return cached
 }
 
 /**

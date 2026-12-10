@@ -4,6 +4,7 @@ import { logger } from '@/lib/logger'
 import * as Sentry from '@sentry/node'
 
 let redisClient: ReturnType<typeof createClient> | null = null
+let redisClientPromise: Promise<ReturnType<typeof createClient>> | null = null
 
 const REDIS_DEFAULT_TTL = 60 * 60 * 24 // 24 hours
 
@@ -11,10 +12,23 @@ const getRedisClient = async () => {
     if (redisClient) {
         return redisClient
     }
-    redisClient = createClient({ url: REDIS_URL })
-
-    await redisClient.connect()
-    return redisClient
+    if (!redisClientPromise) {
+        const client = createClient({ url: REDIS_URL })
+        // Cache the connecting promise so concurrent callers share one connection attempt, and reset
+        // it on failure so the next call retries instead of being stuck with a broken client.
+        redisClientPromise = client
+            .connect()
+            .then(() => {
+                redisClient = client
+                return client
+            })
+            .catch((error) => {
+                redisClient = null
+                redisClientPromise = null
+                throw error
+            })
+    }
+    return redisClientPromise
 }
 
 const withRedisClient = async <T>(
@@ -84,5 +98,6 @@ export const closeRedisClient = async (): Promise<void> => {
     if (redisClient) {
         await redisClient.quit()
         redisClient = null
+        redisClientPromise = null
     }
 }
