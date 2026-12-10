@@ -1,4 +1,4 @@
-import { getDefaultLLMModels, SUPPORTED_LLM_MODELS } from '../llmModels'
+import { getDefaultLLMModels, SUPPORTED_LLM_MODELS, supportsTemperature } from '../llmModels'
 import { reloadLLMConfig } from '../settings'
 
 describe('llmModels', () => {
@@ -29,5 +29,18 @@ describe('llmModels', () => {
 
         expect(models['cli-proxy-api'].defaultChatModel.slug).toBe('glm')
         expect(models['cli-proxy-api'].defaultClassificationModel.slug).toBe('glm')
+    })
+
+    it('resolves aws-bedrock/gpt-6-luna as the default model without temperature support', () => {
+        process.env.LLM_DEFAULT_CHAT_MODEL = 'aws-bedrock/gpt-6-luna'
+        process.env.LLM_DEFAULT_CLASSIFICATION_MODEL = 'aws-bedrock/gpt-6-luna'
+        process.env.LLM_FALLBACK_CHAIN = 'aws-bedrock/gpt-6-luna'
+        reloadLLMConfig()
+
+        const models = getDefaultLLMModels()
+
+        expect(models['cli-proxy-api'].defaultChatModel.slug).toBe('aws-bedrock/gpt-6-luna')
+        expect(supportsTemperature('aws-bedrock/gpt-6-luna')).toBe(false)
+        expect(supportsTemperature('glm')).toBe(true)
     })
 })
