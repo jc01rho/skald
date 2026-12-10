@@ -1,11 +1,19 @@
 import { getLLMConfig } from './settings'
 
-export const SUPPORTED_LLM_MODELS = {
+interface LLMModelInfo {
+    slug: string
+    name: string
+    // false when the upstream rejects sampling fields (temperature/top_p)
+    supportsTemperature?: boolean
+}
+
+export const SUPPORTED_LLM_MODELS: { 'cli-proxy-api': Record<string, LLMModelInfo> } = {
     'cli-proxy-api': {
         // ========================================
         // Available Models
         // Primary fallback chain priority first
         // ========================================
+        'aws-bedrock/gpt-6-luna': { slug: 'aws-bedrock/gpt-6-luna', name: 'GPT 6 Luna', supportsTemperature: false },
         glm: { slug: 'glm', name: 'GLM' },
         parrot: { slug: 'parrot', name: 'Parrot' },
         'deepseek/deepseek-v4-pro': { slug: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
@@ -58,7 +66,7 @@ export const SUPPORTED_LLM_MODELS = {
  */
 export function getDefaultLLMModels() {
     const config = getLLMConfig()
-    const models = SUPPORTED_LLM_MODELS['cli-proxy-api'] as Record<string, { slug: string; name: string }>
+    const models = SUPPORTED_LLM_MODELS['cli-proxy-api']
     const fallbackSlug = config.fallbackChain[0]
     const resolvedChatModel = models[config.defaultChatModel] || (fallbackSlug ? models[fallbackSlug] : undefined)
     const resolvedClassificationModel =
@@ -80,6 +88,10 @@ export function getDefaultLLMModels() {
 
 // Backward-compatible static export (uses cached config)
 export const DEFAULT_LLM_MODELS = getDefaultLLMModels()
+
+export function supportsTemperature(modelSlug: string): boolean {
+    return SUPPORTED_LLM_MODELS['cli-proxy-api'][modelSlug]?.supportsTemperature !== false
+}
 
 // Helper to check if a model slug is a Gemini model
 export function isGeminiModel(modelSlug: string): boolean {

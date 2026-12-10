@@ -1,7 +1,13 @@
 import { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { ChatOpenAI } from '@langchain/openai'
 import { getLLMConfig, reloadLLMConfig } from '../settings'
-import { getDefaultLLMModels, getModelFallbackChains, PROVIDER_FALLBACK_CHAIN, isGeminiModel } from '@/llmModels'
+import {
+    getDefaultLLMModels,
+    getModelFallbackChains,
+    PROVIDER_FALLBACK_CHAIN,
+    isGeminiModel,
+    supportsTemperature,
+} from '@/llmModels'
 import { logger } from '@/lib/logger'
 
 /**
@@ -144,7 +150,7 @@ export class LLMService {
                 model: modelSlug,
                 apiKey,
                 configuration,
-                temperature,
+                ...(supportsTemperature(modelSlug) ? { temperature } : {}),
             })
         } else {
             throw new Error(`Unsupported LLM provider: ${provider}. Supported providers: cli-proxy-api`)
