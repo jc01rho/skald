@@ -1,6 +1,9 @@
 import { generateS3Key, generatePresignedUrl } from '@/lib/s3Utils'
 import { DOCLING_SERVICE_URL } from '@/settings'
 
+// Document conversion legitimately takes minutes; override with DOCUMENT_EXTRACTION_TIMEOUT_MS.
+const DOCUMENT_EXTRACTION_TIMEOUT_MS = parseInt(process.env.DOCUMENT_EXTRACTION_TIMEOUT_MS || '300000', 10)
+
 interface DoclingConvertRequest {
     sources: Array<{
         kind: string
@@ -18,6 +21,8 @@ interface DoclingConvertResponse {
 
 export class DoclingService {
     private static readonly PRESIGNED_URL_EXPIRATION = 1200 // 20 minutes
+    // Conversion of a large document legitimately takes minutes; the timeout also bounds the body read.
+    private static readonly CONVERT_TIMEOUT_MS = DOCUMENT_EXTRACTION_TIMEOUT_MS
 
     static async sendDocumentForProcessing(projectUuid: string, memoUuid: string): Promise<string> {
         // Step 1: Generate S3 key and pre-signed URL
@@ -36,25 +41,40 @@ export class DoclingService {
             image_export_mode: 'placeholder',
         }
 
-        const response = await fetch(`${DOCLING_SERVICE_URL}/v1/convert/source`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(requestBody),
-        })
+        const endpoint = `${DOCLING_SERVICE_URL}/v1/convert/source`
+        const controller = new AbortController()
+        const timeoutId = setTimeout(() => controller.abort(), this.CONVERT_TIMEOUT_MS)
 
-        if (!response.ok) {
-            const errorText = await response.text()
-            throw new Error(`Failed to convert document with Docling: ${response.status} - ${errorText}`)
+        try {
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(requestBody),
+                signal: controller.signal,
+            })
+
+            if (!response.ok) {
+                const errorText = await response.text()
+                throw new Error(`Failed to convert document with Docling: ${response.status} - ${errorText}`)
+            }
+
+            const result = (await response.json()) as DoclingConvertResponse
+
+            if (!result.document || !result.document.md_content) {
+                throw new Error('Docling returned no markdown content')
+            }
+
+            return result.document.md_content
+        } catch (error) {
+            if (error instanceof Error && error.name === 'AbortError') {
+                throw new Error(`Docling conversion timed out after ${this.CONVERT_TIMEOUT_MS}ms`)
+            }
+            throw error
+        } finally {
+            // Clear only after the body has been read so a slow response body stays bounded.
+            clearTimeout(timeoutId)
         }
-
-        const result = (await response.json()) as DoclingConvertResponse
-
-        if (!result.document || !result.document.md_content) {
-            throw new Error('Docling returned no markdown content')
-        }
-
-        return result.document.md_content
     }
 }
