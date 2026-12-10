@@ -100,6 +100,15 @@ function clampNumber(value: number | undefined, fallback: number): number {
     return Math.min(1, Math.max(0, value))
 }
 
+const WIKI_COMPILE_MAX_ATTEMPTS = 3
+
+export class WikiCompileOutputError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'WikiCompileOutputError'
+    }
+}
+
 function asCompileOutput(raw: string): WikiCompileOutput {
     const normalized = raw
         .trim()
@@ -107,12 +116,59 @@ function asCompileOutput(raw: string): WikiCompileOutput {
         .replace(/^```\s*/i, '')
         .replace(/```$/i, '')
         .trim()
-    const parsed = JSON.parse(normalized) as WikiCompileOutput
+
+    let parsed: WikiCompileOutput
+    try {
+        parsed = JSON.parse(normalized) as WikiCompileOutput
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new WikiCompileOutputError(`Malformed wiki compile JSON response: ${detail}`)
+    }
+
     if (!parsed || !Array.isArray(parsed.pages)) {
-        throw new Error('Invalid wiki compile output: pages array missing')
+        throw new WikiCompileOutputError('Invalid wiki compile output: pages array missing')
     }
     return parsed
 }
+
+const PENDING_REQUEST_FOR_PROJECT_SQL = `
+    SELECT project_id
+    FROM skald_wiki_refresh_request
+    WHERE status = 'pending'
+    ORDER BY priority ASC, created_at ASC
+    LIMIT 1`
+
+const CANDIDATE_REQUESTS_SQL = `
+    WITH candidates AS (
+        SELECT uuid
+        FROM skald_wiki_refresh_request
+        WHERE status = 'pending'
+          AND project_id = ?
+        ORDER BY priority ASC, created_at ASC
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+    )
+    UPDATE skald_wiki_refresh_request r
+    SET status = 'claimed',
+        claim_token = ?,
+        claimed_at = now(),
+        updated_at = now()
+    FROM candidates c
+    WHERE r.uuid = c.uuid
+      AND r.status = 'pending'
+    RETURNING r.uuid, r.raw_source_document_id`
+
+const CLAIM_REQUEST_SQL = `
+    UPDATE skald_wiki_refresh_request
+    SET status = 'processing',
+        claim_token = COALESCE(claim_token, ?),
+        claimed_at = COALESCE(claimed_at, now()),
+        process_started_at = now(),
+        updated_at = now()
+    WHERE uuid = ?
+      AND status IN ('pending', 'claimed')
+      AND (claim_token IS NULL OR claim_token = ?)
+    RETURNING uuid`
 
 async function createRevision(
     em: EntityManager,
@@ -354,57 +410,57 @@ export class WikiCompilerService {
         const em = rootEm.fork()
         await this.cleanupStaleRequests(em)
 
-        const pendingRequests = await em.find(
-            WikiRefreshRequest,
-            {
-                status: 'pending',
-                ...(projectUuid ? { project: projectUuid } : {}),
-            },
-            {
-                populate: ['project', 'raw_source_document'],
-                orderBy: { priority: 'ASC', created_at: 'ASC' },
-                limit: limit * 3,
-            }
-        )
+        const connection = em.getConnection()
+        const targetProjectUuid =
+            projectUuid ||
+            (await connection.execute<Array<{ project_id: string }>>(PENDING_REQUEST_FOR_PROJECT_SQL))[0]?.project_id ||
+            null
 
-        if (pendingRequests.length === 0) {
+        if (!targetProjectUuid) {
             return []
         }
 
-        const targetProjectUuid = projectUuid || pendingRequests[0]?.project?.uuid
         const claimToken = randomUUID()
-        const now = new Date()
+
+        // Claim atomically: another worker running the same statement sees these rows as
+        // non-pending, so it either skips them (SKIP LOCKED) or claims nothing. Only rows
+        // returned here are owned by this worker.
+        const claimedRows = await connection.execute<Array<{ uuid: string; raw_source_document_id: string | null }>>(
+            CANDIDATE_REQUESTS_SQL,
+            [targetProjectUuid, limit, claimToken]
+        )
+
+        if (claimedRows.length === 0) {
+            return []
+        }
+
         const claimedUuids: string[] = []
+        const supersededUuids: string[] = []
         const seenSourceDocument = new Set<string>()
 
-        for (const request of pendingRequests) {
-            if (request.project.uuid !== targetProjectUuid) {
-                continue
-            }
-
-            const rawSourceUuid = request.raw_source_document?.uuid || request.uuid
+        for (const row of claimedRows) {
+            const rawSourceUuid = row.raw_source_document_id || row.uuid
             if (seenSourceDocument.has(rawSourceUuid)) {
-                request.status = 'completed'
-                request.updated_at = now
-                request.process_completed_at = now
-                request.error_message = 'Superseded by newer refresh request in the same batch'
+                supersededUuids.push(row.uuid)
                 continue
             }
 
             seenSourceDocument.add(rawSourceUuid)
-            request.status = 'claimed'
-            request.claim_token = claimToken
-            request.claimed_at = now
-            request.updated_at = now
-            claimedUuids.push(request.uuid)
-
-            if (claimedUuids.length >= limit) {
-                break
-            }
+            claimedUuids.push(row.uuid)
         }
 
-        if (claimedUuids.length > 0) {
-            await em.flush()
+        if (supersededUuids.length > 0) {
+            const placeholders = supersededUuids.map(() => '?').join(', ')
+            await connection.execute(
+                `UPDATE skald_wiki_refresh_request
+                 SET status = 'completed',
+                     error_message = 'Superseded by newer refresh request in the same batch',
+                     updated_at = now(),
+                     process_completed_at = now()
+                 WHERE uuid IN (${placeholders})
+                   AND claim_token = ?`,
+                [...supersededUuids, claimToken]
+            )
         }
 
         return claimedUuids
@@ -438,9 +494,21 @@ export class WikiCompilerService {
             return
         }
 
+        // Atomic transition so two workers handling the same request cannot both compile it.
+        const effectiveClaimToken = request.claim_token || randomUUID()
+        const transitioned = await em.getConnection().execute<Array<{ uuid: string }>>(CLAIM_REQUEST_SQL, [
+            effectiveClaimToken,
+            request.uuid,
+            effectiveClaimToken,
+        ])
+        if (transitioned.length === 0) {
+            logger.info({ requestUuid }, 'Wiki refresh request already claimed by another worker, skipping')
+            return
+        }
+
         request.status = 'processing'
+        request.claim_token = effectiveClaimToken
         request.claimed_at = request.claimed_at || new Date()
-        request.claim_token = request.claim_token || randomUUID()
         request.process_started_at = new Date()
         request.updated_at = new Date()
         await em.flush()
@@ -796,16 +864,30 @@ export class WikiCompilerService {
             await em.flush()
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown wiki compile error'
-            request.status = 'failed'
+            const priorAttempts = Number(
+                (request.metadata as Record<string, unknown> | null | undefined)?.compileAttempts ?? 0
+            )
+            const attempts = (Number.isFinite(priorAttempts) ? priorAttempts : 0) + 1
+            // A malformed LLM response is transient: retry it a bounded number of times instead of
+            // parking the request as failed forever.
+            const retryable = error instanceof WikiCompileOutputError && attempts < WIKI_COMPILE_MAX_ATTEMPTS
+
+            request.metadata = { ...(request.metadata || {}), compileAttempts: attempts }
+            request.status = retryable ? 'pending' : 'failed'
             request.error_message = message
             request.updated_at = new Date()
-            request.process_completed_at = new Date()
+            request.process_completed_at = retryable ? null : new Date()
+            request.process_started_at = null
+            request.claimed_at = null
             request.claim_token = null
             compileRun.status = 'failed'
             compileRun.completed_at = new Date()
-            compileRun.notes = { error: message }
+            compileRun.notes = { error: message, attempts, retryable }
             await em.flush()
-            logger.error({ err: error, requestUuid }, 'Wiki refresh processing failed')
+            logger.error(
+                { err: error, requestUuid, attempts, retryable },
+                'Wiki refresh processing failed'
+            )
         }
     }
 

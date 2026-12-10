@@ -37,8 +37,17 @@ export async function runWikiRabbitMQConsumer(orm: MikroORM): Promise<void> {
                 return
             }
 
+            let payload: WikiRefreshQueueMessage
             try {
-                const payload = JSON.parse(msg.content.toString()) as WikiRefreshQueueMessage
+                payload = JSON.parse(msg.content.toString()) as WikiRefreshQueueMessage
+            } catch (error) {
+                // Poison pill: requeueing unparseable content would loop forever.
+                logger.error({ err: error }, 'Discarded malformed wiki RabbitMQ message')
+                channel.nack(msg, false, false)
+                return
+            }
+
+            try {
                 const em = orm.em.fork()
                 await WikiCompilerService.processPendingRefreshes(em, undefined, payload.project_uuid || null)
                 channel.ack(msg)

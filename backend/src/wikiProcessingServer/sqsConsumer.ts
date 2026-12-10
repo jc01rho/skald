@@ -6,6 +6,8 @@ import { SQS_DLQ_QUEUE_URL, WIKI_SQS_QUEUE_URL } from '@/settings'
 import { WikiCompilerService } from '@/services/wiki/wikiCompilerService'
 import type { WikiRefreshQueueMessage } from '@/lib/wikiQueueClient'
 
+const WIKI_POLL_ERROR_BACKOFF_MS = 5000
+
 async function processMessage(orm: MikroORM, message: Message): Promise<void> {
     if (!message.Body) {
         return
@@ -30,11 +32,21 @@ async function processMessage(orm: MikroORM, message: Message): Promise<void> {
     }
 }
 
+async function pollMessages(orm: MikroORM): Promise<void> {
+    const response = await receiveMessagesForQueue(WIKI_SQS_QUEUE_URL)
+    if (response.Messages?.length) {
+        await Promise.allSettled(response.Messages.map((message) => processMessage(orm, message)))
+    }
+}
+
 export async function runWikiSQSConsumer(orm: MikroORM): Promise<void> {
     while (true) {
-        const response = await receiveMessagesForQueue(WIKI_SQS_QUEUE_URL)
-        if (response.Messages?.length) {
-            await Promise.allSettled(response.Messages.map((message) => processMessage(orm, message)))
+        try {
+            await pollMessages(orm)
+        } catch (error) {
+            // A single poll failure (broker hiccup, network error) must not kill the consumer.
+            logger.error({ err: error }, 'Error polling wiki SQS queue, retrying')
+            await new Promise((resolve) => setTimeout(resolve, WIKI_POLL_ERROR_BACKOFF_MS))
         }
     }
 }
