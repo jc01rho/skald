@@ -37,8 +37,25 @@ export async function runWikiRabbitMQConsumer(orm: MikroORM): Promise<void> {
                 return
             }
 
+            let payload: WikiRefreshQueueMessage
             try {
-                const payload = JSON.parse(msg.content.toString()) as WikiRefreshQueueMessage
+                payload = JSON.parse(msg.content.toString()) as WikiRefreshQueueMessage
+                const projectUuid = (payload as Partial<WikiRefreshQueueMessage> | null)?.project_uuid
+                if (
+                    typeof payload !== 'object' ||
+                    payload === null ||
+                    (projectUuid !== undefined && projectUuid !== null && typeof projectUuid !== 'string')
+                ) {
+                    throw new Error('Wiki refresh message must be an object with an optional string project_uuid')
+                }
+            } catch (error) {
+                // Poison pill: requeueing unparseable content would loop forever.
+                logger.error({ err: error }, 'Discarded malformed wiki RabbitMQ message')
+                channel.nack(msg, false, false)
+                return
+            }
+
+            try {
                 const em = orm.em.fork()
                 await WikiCompilerService.processPendingRefreshes(em, undefined, payload.project_uuid || null)
                 channel.ack(msg)

@@ -258,12 +258,15 @@ function persistConversationHistory(
     historyKey: string,
     history: Array<{ role: string; content: string }>,
     query: string,
-    response: string
+    response: string,
+    now: number = Date.now()
 ): void {
     history.push({ role: 'user', content: query })
     history.push({ role: 'assistant', content: response })
     if (history.length > 20) history.splice(0, history.length - 20)
-    conversationHistory.set(historyKey, history)
+    conversationHistory.delete(historyKey)
+    conversationHistory.set(historyKey, { messages: history, updatedAt: now })
+    evictConversationHistory(now)
 }
 
 type CitationMatch = {
@@ -448,9 +451,13 @@ async function sendFinalResponseFallback(thread: ThreadChannel, finalResponse: s
         return
     }
 
-    await thread.send('⚠️ 스트리밍 전송 중 문제가 발생해 전체 답변을 일반 메시지로 재전송합니다.')
+    // Fallback messages contain raw model output, so never let it ping @everyone/@here/roles.
+    await thread.send({
+        content: '⚠️ 스트리밍 전송 중 문제가 발생해 전체 답변을 일반 메시지로 재전송합니다.',
+        allowedMentions: { parse: [] },
+    })
     for (const chunk of chunks) {
-        await thread.send(chunk)
+        await thread.send({ content: chunk, allowedMentions: { parse: [] } })
     }
 }
 
@@ -469,6 +476,21 @@ const PRODUCT_ID_KEYWORDS = [
 ] as const
 
 type ProductId = (typeof PRODUCT_ID_KEYWORDS)[number]
+
+// Product ids are ASCII tokens, so a match must not be part of a larger word
+// (e.g. 'scan' must not be classified as 'sca').
+const PRODUCT_KEYWORD_PATTERN_CACHE = new Map<string, RegExp>()
+
+function containsProductKeyword(lowerQuery: string, keyword: string): boolean {
+    let pattern = PRODUCT_KEYWORD_PATTERN_CACHE.get(keyword)
+    if (!pattern) {
+        const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        pattern = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, 'i')
+        PRODUCT_KEYWORD_PATTERN_CACHE.set(keyword, pattern)
+    }
+
+    return pattern.test(lowerQuery)
+}
 
 // Korean keyword aliases for sparrow
 const SPARROW_ALIASES = ['엔터프라이즈', '엔터'] as const
@@ -505,7 +527,7 @@ export function detectProductId(query: string): ProductId | undefined {
 
     // 1. Check for explicit compound keywords first (longer matches take precedence)
     for (const keyword of ['sparrow-sca', 'sparrow-sast']) {
-        if (lowerQuery.includes(keyword)) {
+        if (containsProductKeyword(lowerQuery, keyword)) {
             return keyword as ProductId
         }
     }
@@ -515,7 +537,7 @@ export function detectProductId(query: string): ProductId | undefined {
     const hasSparrowAlias = SPARROW_ALIASES.some((alias) => query.includes(alias))
     if (hasSparrowAlias) {
         for (const productKeyword of SPARROW_COMBINE_KEYWORDS) {
-            if (lowerQuery.includes(productKeyword)) {
+            if (containsProductKeyword(lowerQuery, productKeyword)) {
                 return `sparrow-${productKeyword}` as ProductId
             }
         }
@@ -526,7 +548,7 @@ export function detectProductId(query: string): ProductId | undefined {
     // 3. Check for single keywords (skip compound keywords in iteration)
     for (const keyword of PRODUCT_ID_KEYWORDS) {
         if (keyword.startsWith('sparrow-')) continue
-        if (lowerQuery.includes(keyword)) {
+        if (containsProductKeyword(lowerQuery, keyword)) {
             return keyword as ProductId
         }
     }
@@ -534,8 +556,39 @@ export function detectProductId(query: string): ProductId | undefined {
     return undefined
 }
 
-const conversationHistory = new Map<string, Array<{ role: string; content: string }>>()
+type ConversationHistoryEntry = { messages: Array<{ role: string; content: string }>; updatedAt: number }
+
+const CONVERSATION_HISTORY_MAX_ENTRIES = 200
+const CONVERSATION_HISTORY_TTL_MS = 60 * 60 * 1000
+
+const conversationHistory = new Map<string, ConversationHistoryEntry>()
 const activeConversationOperations = new Map<string, Promise<void>>()
+
+const evictConversationHistory = (now: number): void => {
+    for (const [key, entry] of conversationHistory) {
+        if (now - entry.updatedAt > CONVERSATION_HISTORY_TTL_MS) {
+            conversationHistory.delete(key)
+        }
+    }
+
+    while (conversationHistory.size > CONVERSATION_HISTORY_MAX_ENTRIES) {
+        const oldestKey = conversationHistory.keys().next().value
+        if (oldestKey === undefined) {
+            break
+        }
+        conversationHistory.delete(oldestKey)
+    }
+}
+
+const readConversationHistory = (
+    historyKey: string,
+    now: number = Date.now()
+): Array<{ role: string; content: string }> => {
+    evictConversationHistory(now)
+
+    const entry = conversationHistory.get(historyKey)
+    return entry ? [...entry.messages] : []
+}
 
 async function runConversationSerially<T>(historyKey: string, operation: () => Promise<T>): Promise<T> {
     const previous = activeConversationOperations.get(historyKey) ?? Promise.resolve()
@@ -620,7 +673,7 @@ export async function handleMention(message: Message, client: Client) {
     const historyKey = `${message.author.id}-${responseThread.id}`
 
     await runConversationSerially(historyKey, async () => {
-        const history = [...(conversationHistory.get(historyKey) || [])]
+        const history = readConversationHistory(historyKey)
 
         const reply = await responseThread.send(
             '🔎 질문을 접수했고 관련 문서를 먼저 확인하는 중입니다. 곧 자세한 답변을 이어서 보여드릴게요.'
@@ -742,14 +795,24 @@ export async function handleMention(message: Message, client: Client) {
 
             const finalResponseWithNotice = formatFinalResponse(query, fullResponse, references)
 
+            let isResponseVisible = false
             try {
                 await editor.finalize(finalResponseWithNotice)
+                isResponseVisible = true
             } catch (editError) {
                 logger.error({ err: editError }, 'Failed to stream final response, falling back to plain messages')
                 await sendFinalResponseFallback(responseThread, finalResponseWithNotice)
+                isResponseVisible = true
             }
 
-            await sendReferenceEmbeds(responseThread, fullResponse, references)
+            if (isResponseVisible) {
+                // The answer is already visible; a later failure must never replace it with an error.
+                try {
+                    await sendReferenceEmbeds(responseThread, fullResponse, references)
+                } catch (embedError) {
+                    logger.warn({ err: embedError }, 'Failed to send reference embeds (non-fatal)')
+                }
+            }
 
             logger.info(
                 { elapsedMs: Date.now() - startedAt, responseLength: fullResponse.length },
@@ -779,4 +842,6 @@ export const __testables__ = {
     buildThreadName,
     DISCORD_MENTION_RAG_CONFIG,
     shouldUseRelaxedProductFilter,
+    readConversationHistory,
+    persistConversationHistory,
 }

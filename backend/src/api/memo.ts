@@ -370,10 +370,11 @@ export const updateMemo = async (req: Request, res: Response) => {
 
     const em = DI.em.fork()
 
+    let contentUpdated = false
+
     try {
         await em.begin()
 
-        let contentUpdated = false
         let memoUpdated = false
         for (const field of Object.keys(validatedData.data) as (keyof typeof validatedData.data)[]) {
             if (field === 'content') {
@@ -404,6 +405,9 @@ export const updateMemo = async (req: Request, res: Response) => {
 
                 memo.content_length = newContent.length
                 memo.content_hash = nextContentHash
+                // Marks the memo as waiting for processing, so the stuck-memo sweeper re-publishes it
+                // if the post-commit queue publish below fails.
+                memo.processing_status = 'received'
 
                 await em.nativeDelete(MemoSummary, { memo })
                 await em.nativeDelete(MemoTag, { memo })
@@ -423,19 +427,30 @@ export const updateMemo = async (req: Request, res: Response) => {
             memo.updated_at = new Date()
         }
 
-        if (contentUpdated) {
-            await sendMemoForAsyncProcessing(memo)
-        }
-
         await em.persistAndFlush(memo)
         await em.commit()
-
-        return res.status(200).json({ ok: true })
     } catch (error) {
         logger.error({ err: error }, 'Error in memo endpoint')
         await em.rollback()
         return res.status(503).json({ error: 'Service unavailable' })
     }
+
+    // publish only after a successful commit so the worker never reads pre-commit
+    // content (and no job is published for a transaction that was rolled back)
+    if (contentUpdated) {
+        try {
+            await sendMemoForAsyncProcessing(memo)
+        } catch (error) {
+            // The update is committed and the memo is in 'received', so the stuck-memo sweeper
+            // re-publishes it; a client retry would not, because the content hash is now unchanged.
+            logger.error(
+                { err: error, memoUuid: memo.uuid },
+                'Failed to enqueue memo for processing; the stuck-memo sweeper will retry'
+            )
+        }
+    }
+
+    return res.status(200).json({ ok: true })
 }
 
 export const listMemos = async (req: Request, res: Response) => {

@@ -40,6 +40,16 @@ function normalizeOpenAIBaseUrl(rawBaseUrl: string): string {
     return `${withoutTrailingSlash}/v1`
 }
 
+/**
+ * Request timeout for a single LLM HTTP call, in milliseconds.
+ * Without an explicit value the OpenAI SDK defaults to 10 minutes, which combined
+ * with SDK retries and the fallback chain can hang a request for a very long time.
+ */
+function getLLMRequestTimeoutMs(): number {
+    const parsed = parseInt(process.env.LLM_REQUEST_TIMEOUT_MS || '', 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 120000
+}
+
 interface GetLLMParams {
     temperature?: number
     providerOverride?: 'cli-proxy-api'
@@ -150,6 +160,10 @@ export class LLMService {
                 model: modelSlug,
                 apiKey,
                 configuration,
+                timeout: getLLMRequestTimeoutMs(),
+                // Retries are handled by withRetry/streamWithFallback; leaving the SDK
+                // default (6) would multiply the request timeout by up to 7.
+                maxRetries: 0,
                 ...(supportsTemperature(modelSlug) ? { temperature } : {}),
             })
         } else {
@@ -277,6 +291,9 @@ export class LLMService {
         const modelsToTry = modelFallbackIndex >= 0 ? models.slice(modelFallbackIndex) : models
 
         let lastError: Error | null = null
+        // Once a chunk reached the caller, falling back would stream a whole answer
+        // again on top of the partial one, so failures after that point are rethrown.
+        let hasYieldedChunks = false
 
         for (const modelSlug of modelsToTry) {
             try {
@@ -323,11 +340,20 @@ export class LLMService {
                 // Successfully got stream, yield chunks
                 logger.info(`Successfully started streaming with model: ${modelSlug}`)
                 for await (const chunk of stream) {
+                    hasYieldedChunks = true
                     yield chunk
                 }
                 return // Success, exit the generator
             } catch (error) {
                 lastError = error as Error
+
+                if (hasYieldedChunks) {
+                    logger.error(
+                        `Model ${modelSlug} failed after streaming started, not falling back: ${lastError.message}`
+                    )
+                    throw lastError
+                }
+
                 const isCapacity = isCapacityError(lastError)
 
                 if (isCapacity) {

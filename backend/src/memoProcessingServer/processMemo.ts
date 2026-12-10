@@ -14,7 +14,7 @@ import { UsageTrackingService } from '@/services/usageTrackingService'
 import { calculateMemoWritesUsage } from '@/lib/usageTrackingUtils'
 import { Project } from '@/entities/Project'
 import { Organization } from '@/entities/Organization'
-import { LLM_PROVIDER, WIKI_ASYNC_MODE } from '@/settings'
+import { LLM_PROVIDER, SUPPORTED_LLM_PROVIDERS, WIKI_ASYNC_MODE } from '@/settings'
 import { WikiCompilerService } from '@/services/wiki/wikiCompilerService'
 import { STUCK_RETRY_METADATA_RESET } from '@/memoProcessingServer/stuckMemoSweeper'
 
@@ -79,24 +79,39 @@ const runMemoProcessingAgents = async (em: EntityManager, memoUuid: string) => {
         return
     }
 
-    // Delete existing chunks and summaries before re-processing to prevent accumulation.
-    // Without this, repeated reprocessing creates duplicate chunks (root cause of DB bloat:
-    // 4.4M parent chunks for ~15K memos). Child chunks must be deleted before parent chunks
-    // to avoid FK constraint violations on parent_chunk_id.
-    const conn = em.getConnection()
-    await conn.execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [row.memo_uuid])
-    await conn.execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [row.memo_uuid])
-    await conn.execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [row.memo_uuid])
-    logger.info({ memoUuid: row.memo_uuid }, 'Cleared existing chunks and summaries before re-processing')
+    const content = row.content
 
-    const promises = [createMemoChunks(em, row.memo_uuid, row.project_id, row.content, row.title)]
+    // Build the new chunks and summary first. The embedding and LLM calls must not hold a DB
+    // transaction open, so the entities are only staged on a fork; nothing is written yet.
+    const work = em.fork()
+    const staged = [createMemoChunks(work, row.memo_uuid, row.project_id, content, row.title)]
 
-    if (['openai', 'anthropic', 'gemini', 'local'].includes(LLM_PROVIDER)) {
-        // promises.push(extractTagsFromMemo(em, row.memo_uuid, row.content, row.project_id))
-        promises.push(generateMemoSummary(em, row.memo_uuid, row.content, row.project_id))
+    // Summaries run for whichever provider settings.ts accepts, instead of a stale provider list.
+    if (SUPPORTED_LLM_PROVIDERS.includes(LLM_PROVIDER)) {
+        // staged.push(extractTagsFromMemo(work, row.memo_uuid, content, row.project_id))
+        staged.push(generateMemoSummary(work, row.memo_uuid, content, row.project_id))
     }
 
-    await Promise.all(promises)
+    await Promise.all(staged)
+
+    // Swap the old rows for the new ones in one short transaction. Without deleting the old rows,
+    // repeated reprocessing creates duplicate chunks (root cause of DB bloat: 4.4M parent chunks for
+    // ~15K memos); doing it atomically means a failed attempt keeps the previous chunks instead of
+    // leaving the memo with none. Child chunks go before parent chunks (FK on parent_chunk_id).
+    await work.begin()
+    try {
+        const conn = work.getConnection()
+        const ctx = work.getTransactionContext()
+        await conn.execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        await conn.execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        await conn.execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
+        await work.flush()
+        await work.commit()
+    } catch (error) {
+        await work.rollback()
+        throw error
+    }
+    logger.info({ memoUuid: row.memo_uuid }, 'Replaced chunks and summaries for memo')
 }
 
 export const processMemo = async (em: EntityManager, memoUuid: string) => {

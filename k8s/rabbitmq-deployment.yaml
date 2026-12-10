@@ -44,10 +44,20 @@ spec:
                   volumeMounts:
                       - name: rabbitmq-data
                         mountPath: /var/lib/rabbitmq
+                  # chown은 root 권한이 필요하므로 uid 0을 유지하되, 권한 상승을 막고
+                  # 필요한 capability(CHOWN, FOWNER)만 부여합니다. chmod 600은
+                  # 대상 파일 소유자 검사에 CAP_FOWNER로 충분하므로 DAC_OVERRIDE는 불필요합니다.
                   securityContext:
                       runAsUser: 0
                       runAsGroup: 0
                       runAsNonRoot: false
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                          drop:
+                              - ALL
+                          add:
+                              - CHOWN
+                              - FOWNER
             containers:
                 - name: rabbitmq
                   image: rabbitmq:3.13-management-alpine

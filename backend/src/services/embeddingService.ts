@@ -62,8 +62,6 @@ class EmbeddingService {
                 signal: controller.signal,
             })
 
-            clearTimeout(timeoutId)
-
             if (!response.ok) {
                 const errorText = await response.text()
                 throw new Error(`Embedding service error: ${response.status} - ${errorText}`)
@@ -81,13 +79,16 @@ class EmbeddingService {
 
             return data.data[0].embedding
         } catch (error) {
-            clearTimeout(timeoutId)
             if (error instanceof Error && error.name === 'AbortError') {
                 logger.error({ url: endpoint.url }, 'Embedding request timed out after 30s')
                 throw new Error('Embedding service request timed out')
             }
             logger.error({ err: error, url: endpoint.url }, 'Embedding service request failed')
             throw error
+        } finally {
+            // Keep the timer alive until the body has been read: clearing it right after the
+            // headers arrive would leave a slow response body unbounded.
+            clearTimeout(timeoutId)
         }
     }
 
@@ -105,6 +106,7 @@ class EmbeddingService {
 
         const controller = new AbortController()
         const timeoutId = setTimeout(() => controller.abort(), 60000) // longer timeout for batch
+        let batchError: unknown
 
         try {
             const response = await fetch(endpoint.url, {
@@ -118,8 +120,6 @@ class EmbeddingService {
                 }),
                 signal: controller.signal,
             })
-
-            clearTimeout(timeoutId)
 
             if (!response.ok) {
                 const errorText = await response.text()
@@ -140,7 +140,6 @@ class EmbeddingService {
             const sorted = [...data.data].sort((a, b) => a.index - b.index)
             return sorted.map((d) => d.embedding)
         } catch (error) {
-            clearTimeout(timeoutId)
             if (error instanceof Error && error.name === 'AbortError') {
                 logger.error(
                     { url: endpoint.url, batchSize: contents.length },
@@ -148,17 +147,22 @@ class EmbeddingService {
                 )
                 throw new Error('Batch embedding service request timed out')
             }
-            // Fall back to sequential single calls
-            logger.warn(
-                { err: error, batchSize: contents.length, url: endpoint.url },
-                'Batch embedding failed, falling back to sequential calls'
-            )
-            const results: number[][] = []
-            for (const content of contents) {
-                results.push(await this.requestEmbedding(content, endpoint))
-            }
-            return results
+            batchError = error
+        } finally {
+            // Keep the timer alive until the body has been read (see requestEmbedding).
+            clearTimeout(timeoutId)
         }
+
+        // Fall back to sequential single calls
+        logger.warn(
+            { err: batchError, batchSize: contents.length, url: endpoint.url },
+            'Batch embedding failed, falling back to sequential calls'
+        )
+        const results: number[][] = []
+        for (const content of contents) {
+            results.push(await this.requestEmbedding(content, endpoint))
+        }
+        return results
     }
 
     /**

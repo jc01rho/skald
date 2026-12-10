@@ -68,13 +68,29 @@ KEEP_DATA="true"
 
 # 강제 응답 관련 변수
 FORCE_YES="false"
+# 배포 중 생성한 임시 파일 목록. 성공/실패 어느 경로로 종료하든 제거된다.
+TEMP_FILES=()
+register_temp_file() {
+    TEMP_FILES+=("$1")
+}
+cleanup_temp_files() {
+    if [ "${#TEMP_FILES[@]}" -eq 0 ]; then
+        return 0
+    fi
+    rm -f -- "${TEMP_FILES[@]}"
+    TEMP_FILES=()
+}
 cleanup_hermes_preverified() {
     if [ -n "$HERMES_PREVERIFIED_FILE" ]; then
         rm -f -- "$HERMES_PREVERIFIED_FILE"
         HERMES_PREVERIFIED_FILE=""
     fi
 }
-trap cleanup_hermes_preverified EXIT HUP INT TERM
+cleanup_on_exit() {
+    cleanup_temp_files
+    cleanup_hermes_preverified
+}
+trap cleanup_on_exit EXIT HUP INT TERM
 
 
 # ENV_FILE is a strict data-only dotenv file with an explicit application-setting
@@ -303,7 +319,14 @@ resolve_hermes_inputs() {
 generate_configmap_from_env() {
     log_info "Generating ConfigMap from environment variables..."
     
-    cat > /tmp/skald-configmap.yaml << EOF
+    local configmap_file
+    configmap_file="$(mktemp "${TMPDIR:-/tmp}/skald-configmap.XXXXXX.yaml")" || {
+        log_error "Unable to create temporary ConfigMap manifest"
+        return 1
+    }
+    register_temp_file "$configmap_file"
+
+    cat > "$configmap_file" << EOF
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -366,13 +389,13 @@ data:
   INTERNAL_RERANK_URL: "${INTERNAL_RERANK_URL:-http://192.168.150.37:8889/v1/rerank}"
 EOF
 
-    if kubectl apply -f /tmp/skald-configmap.yaml; then
+    if kubectl apply -f "$configmap_file"; then
         log_success "ConfigMap generated and applied successfully"
-        rm -f /tmp/skald-configmap.yaml
+        rm -f -- "$configmap_file"
         return 0
     else
         log_error "Failed to apply ConfigMap"
-        rm -f /tmp/skald-configmap.yaml
+        rm -f -- "$configmap_file"
         return 1
     fi
 }
@@ -736,13 +759,19 @@ deploy_backend() {
     
     # 환경변수 치환을 위한 임시 파일 생성
     # 이미지 태그 치환 (IMAGE_TAG 변수 사용)
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" api-deployment.yaml > /tmp/api-deployment.yaml
-    echo "API Deployment 임시 파일 생성 완료: /tmp/api-deployment.yaml"
+    local api_deployment_file
+    api_deployment_file="$(mktemp "${TMPDIR:-/tmp}/api-deployment.XXXXXX.yaml")" || {
+        log_error "API Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$api_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" api-deployment.yaml > "$api_deployment_file"
+    echo "API Deployment 임시 파일 생성 완료: $api_deployment_file"
     echo "IMAGE tag used: $IMAGE_TAG"
-    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' /tmp/api-deployment.yaml)"
+    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' "$api_deployment_file")"
     
     # API 서비스 배포
-    if kubectl apply -f /tmp/api-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$api_deployment_file" -n "$NAMESPACE"; then
         log_success "API Deployment 생성 완료"
     else
         log_error "API Deployment 생성 실패"
@@ -758,11 +787,17 @@ deploy_backend() {
     
     # Memo Processing 서비스 배포
     # 이미지 태그 치환 (IMAGE_TAG 변수 사용)
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" memo-processing-deployment.yaml > /tmp/memo-processing-deployment.yaml
-    echo "Memo Processing Deployment 임시 파일 생성 완료: /tmp/memo-processing-deployment.yaml"
-    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' /tmp/memo-processing-deployment.yaml)"
+    local memo_deployment_file
+    memo_deployment_file="$(mktemp "${TMPDIR:-/tmp}/memo-processing-deployment.XXXXXX.yaml")" || {
+        log_error "Memo Processing Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$memo_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" memo-processing-deployment.yaml > "$memo_deployment_file"
+    echo "Memo Processing Deployment 임시 파일 생성 완료: $memo_deployment_file"
+    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' "$memo_deployment_file")"
 
-    if kubectl apply -f /tmp/memo-processing-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$memo_deployment_file" -n "$NAMESPACE"; then
         log_success "Memo Processing Deployment 생성 완료"
     else
         log_error "Memo Processing Deployment 생성 실패"
@@ -770,11 +805,17 @@ deploy_backend() {
     fi
     
     # Wiki Processing 서비스 배포
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" wiki-processing-deployment.yaml > /tmp/wiki-processing-deployment.yaml
-    echo "Wiki Processing Deployment 임시 파일 생성 완료: /tmp/wiki-processing-deployment.yaml"
-    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' /tmp/wiki-processing-deployment.yaml)"
+    local wiki_deployment_file
+    wiki_deployment_file="$(mktemp "${TMPDIR:-/tmp}/wiki-processing-deployment.XXXXXX.yaml")" || {
+        log_error "Wiki Processing Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$wiki_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" wiki-processing-deployment.yaml > "$wiki_deployment_file"
+    echo "Wiki Processing Deployment 임시 파일 생성 완료: $wiki_deployment_file"
+    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/backend:' "$wiki_deployment_file")"
 
-    if kubectl apply -f /tmp/wiki-processing-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$wiki_deployment_file" -n "$NAMESPACE"; then
         log_success "Wiki Processing Deployment 생성 완료"
     else
         log_error "Wiki Processing Deployment 생성 실패"
@@ -804,7 +845,7 @@ deploy_backend() {
     wait_for_pods "component=wiki-processing" 300
     
     # 임시 파일 정리
-    rm -f /tmp/api-deployment.yaml /tmp/memo-processing-deployment.yaml /tmp/wiki-processing-deployment.yaml
+    rm -f -- "$api_deployment_file" "$memo_deployment_file" "$wiki_deployment_file"
 }
 
 # Step 6: AI 서비스 배포
@@ -812,10 +853,16 @@ deploy_ai_services() {
     log_info "Step 6: AI 서비스 배포"
 
     # 이미지 태그 치환
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" embedding-service-deployment.yaml > /tmp/embedding-service-deployment.yaml
-    echo "Embedding Service Deployment 임시 파일 생성 완료: /tmp/embedding-service-deployment.yaml"
+    local embedding_deployment_file
+    embedding_deployment_file="$(mktemp "${TMPDIR:-/tmp}/embedding-service-deployment.XXXXXX.yaml")" || {
+        log_error "Embedding Service Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$embedding_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" embedding-service-deployment.yaml > "$embedding_deployment_file"
+    echo "Embedding Service Deployment 임시 파일 생성 완료: $embedding_deployment_file"
     
-    if kubectl apply -f /tmp/embedding-service-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$embedding_deployment_file" -n "$NAMESPACE"; then
         log_success "Embedding Service Deployment 생성 완료"
     else
         log_error "Embedding Service Deployment 생성 실패"
@@ -864,7 +911,7 @@ deploy_ai_services() {
     wait_for_pods "component=docling-service" 300
     
     # 임시 파일 정리
-    rm -f /tmp/embedding-service-deployment.yaml
+    rm -f -- "$embedding_deployment_file"
 }
 
 # Step 7: Frontend UI 배포
@@ -880,11 +927,17 @@ deploy_frontend() {
     fi
     
     # 이미지 태그 치환
-    sed "s|\${IMAGE_TAG:-latest}|$UI_IMAGE_TAG|g" ui-deployment.yaml > /tmp/ui-deployment.yaml
-    echo "UI Deployment 임시 파일 생성 완료: /tmp/ui-deployment.yaml"
-    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/ui:' /tmp/ui-deployment.yaml)"
+    local ui_deployment_file
+    ui_deployment_file="$(mktemp "${TMPDIR:-/tmp}/ui-deployment.XXXXXX.yaml")" || {
+        log_error "UI Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$ui_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$UI_IMAGE_TAG|g" ui-deployment.yaml > "$ui_deployment_file"
+    echo "UI Deployment 임시 파일 생성 완료: $ui_deployment_file"
+    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald/ui:' "$ui_deployment_file")"
     
-    if kubectl apply -f /tmp/ui-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$ui_deployment_file" -n "$NAMESPACE"; then
         log_success "UI Deployment 생성 완료"
     else
         log_error "UI Deployment 생성 실패"
@@ -915,7 +968,7 @@ deploy_frontend() {
     wait_for_pods "component=ui" 300
     
     # 임시 파일 정리
-    rm -f /tmp/ui-deployment.yaml
+    rm -f -- "$ui_deployment_file"
 }
 
 # Step 7.5: Worker 배포
@@ -983,11 +1036,17 @@ deploy_worker() {
     fi
 
     # 이미지 태그 치환
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" worker-deployment.yaml > /tmp/worker-deployment.yaml
-    echo "Worker Deployment 임시 파일 생성 완료: /tmp/worker-deployment.yaml"
-    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald-worker-v2:' /tmp/worker-deployment.yaml)"
+    local worker_deployment_file
+    worker_deployment_file="$(mktemp "${TMPDIR:-/tmp}/worker-deployment.XXXXXX.yaml")" || {
+        log_error "Worker Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$worker_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" worker-deployment.yaml > "$worker_deployment_file"
+    echo "Worker Deployment 임시 파일 생성 완료: $worker_deployment_file"
+    echo "Image in temp file: $(grep 'ghcr.io/jc01rho/skald-worker-v2:' "$worker_deployment_file")"
 
-    if kubectl apply -f /tmp/worker-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$worker_deployment_file" -n "$NAMESPACE"; then
         log_success "Worker Deployment 생성 완료"
     else
         log_error "Worker Deployment 생성 실패"
@@ -1025,7 +1084,7 @@ deploy_worker() {
     wait_for_pods "component=worker" 300
 
     # 임시 파일 정리
-    rm -f /tmp/worker-deployment.yaml
+    rm -f -- "$worker_deployment_file"
 }
 
 # Step 7.6: Discord Bot 배포
@@ -1123,10 +1182,16 @@ deploy_discord_bot() {
     fi
 
     # 이미지 태그 치환
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" discord-bot-deployment.yaml > /tmp/discord-bot-deployment.yaml
-    echo "Discord Bot Deployment 임시 파일 생성 완료: /tmp/discord-bot-deployment.yaml"
+    local discord_bot_deployment_file
+    discord_bot_deployment_file="$(mktemp "${TMPDIR:-/tmp}/discord-bot-deployment.XXXXXX.yaml")" || {
+        log_error "Discord Bot Deployment 임시 파일 생성 실패"
+        exit 1
+    }
+    register_temp_file "$discord_bot_deployment_file"
+    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" discord-bot-deployment.yaml > "$discord_bot_deployment_file"
+    echo "Discord Bot Deployment 임시 파일 생성 완료: $discord_bot_deployment_file"
 
-    if kubectl apply -f /tmp/discord-bot-deployment.yaml -n "$NAMESPACE"; then
+    if kubectl apply -f "$discord_bot_deployment_file" -n "$NAMESPACE"; then
         log_success "Discord Bot Deployment 생성 완료"
     else
         log_error "Discord Bot Deployment 생성 실패"
@@ -1157,7 +1222,7 @@ deploy_discord_bot() {
     wait_for_pods "component=discord-bot" 300
 
     # 임시 파일 정리
-    rm -f /tmp/discord-bot-deployment.yaml
+    rm -f -- "$discord_bot_deployment_file"
 }
 
 # Session router와 worker가 같은 HMAC secret으로 session owner를 검증한다.
@@ -2010,7 +2075,7 @@ undeploy_non_discord_configs() {
         return 1
     fi
 
-    if kubectl delete secret skald-secret -n "$NAMESPACE" --ignore-not-found=true; then
+    if kubectl delete secret skald-secrets -n "$NAMESPACE" --ignore-not-found=true; then
         log_success "Skald Secret 삭제 완료"
     else
         log_error "Skald Secret 삭제 실패"

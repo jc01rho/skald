@@ -43,7 +43,7 @@ const embeddingsResponse = (embeddings: number[][], order?: number[]) =>
 
 const fakeEm = (persisted: any[]) => ({
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
-    persistAndFlush: jest.fn(async (entities: any) => {
+    persist: jest.fn((entities: any) => {
         persisted.push(...(Array.isArray(entities) ? entities : [entities]))
     }),
 })

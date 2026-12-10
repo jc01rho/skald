@@ -20,6 +20,7 @@ interface PublicChatState {
     chatSessionId: string | null
     systemPrompt: string
     sendMessage: (query: string, slug: string) => Promise<void>
+    stopStreaming: () => void
     clearMessages: () => void
     addMessage: (message: Omit<PublicChatMessage, 'id' | 'timestamp'> & { id?: string }) => void
     updateStreamingMessage: (messageId: string, content: string) => void
@@ -31,6 +32,9 @@ interface PublicChatState {
     setSystemPrompt: (prompt: string) => void
 }
 
+// Abort handle of the in-flight stream, kept outside the state.
+let activeStreamAbort: (() => void) | null = null
+
 export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
     messages: [],
     isLoading: false,
@@ -38,6 +42,20 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
     currentStreamingMessageId: null,
     chatSessionId: null,
     systemPrompt: '',
+
+    stopStreaming: () => {
+        if (activeStreamAbort) {
+            activeStreamAbort()
+            activeStreamAbort = null
+        }
+
+        const streamingMessageId = get().currentStreamingMessageId
+        if (streamingMessageId) {
+            get().finishStreaming(streamingMessageId)
+        } else {
+            set({ isStreaming: false, isLoading: false })
+        }
+    },
 
     setSystemPrompt: (prompt: string) => {
         set({ systemPrompt: prompt })
@@ -79,6 +97,9 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
             return
         }
 
+        // Abort any stream still running for a previous question
+        get().stopStreaming()
+
         get().addMessage({
             role: 'user',
             content: query.trim(),
@@ -112,7 +133,7 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
             payload.chat_id = chatSessionId
         }
 
-        api.stream(
+        activeStreamAbort = api.stream(
             `/public_chat/${slug}`,
             payload,
             (data: ApiStreamData) => {
@@ -170,6 +191,7 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
                         console.error('Failed to parse references:', error)
                     }
                 } else if (data.type === 'done') {
+                    activeStreamAbort = null
                     const activeMessage = get().messages.find((message) => message.id === activeAssistantMessageId)
 
                     if (
@@ -191,18 +213,28 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
                         set({ chatSessionId: data.chat_id })
                     }
                 } else if (data.type === 'error') {
+                    activeStreamAbort = null
                     get().finishStreaming(activeAssistantMessageId)
                     get().updateStreamingMessage(activeAssistantMessageId, `Error: ${data.content || 'An error occurred'}`)
                 }
             },
             (error: ApiErrorData | Event) => {
+                activeStreamAbort = null
                 console.error('Chat stream error:', error)
+
+                const alreadyStreamed = Boolean(
+                    get().messages.find((message) => message.id === activeAssistantMessageId)?.content.trim()
+                )
+
                 get().finishStreaming(activeAssistantMessageId)
 
                 const errorMessage =
                     'error' in error && typeof error.error === 'string' ? error.error : 'Failed to get response'
 
-                get().updateStreamingMessage(activeAssistantMessageId, `Error: ${errorMessage}`)
+                // Keep whatever the user already received instead of replacing it with the error
+                if (!alreadyStreamed) {
+                    get().updateStreamingMessage(activeAssistantMessageId, `Error: ${errorMessage}`)
+                }
                 toast.error(errorMessage)
             }
         )
@@ -211,6 +243,7 @@ export const usePublicChatStore = create<PublicChatState>()((set, get) => ({
     },
 
     clearMessages: () => {
-        set({ messages: [], chatSessionId: null })
+        get().stopStreaming()
+        set({ messages: [], chatSessionId: null, isLoading: false })
     },
 }))

@@ -4,20 +4,90 @@ import { SQS_DLQ_QUEUE_URL } from '@/settings'
 import { MikroORM } from '@mikro-orm/core'
 import { logger } from '@/lib/logger'
 import * as Sentry from '@sentry/node'
-import { deleteMessage, receiveMessages, publishMessage } from '@/lib/sqsClient'
+import {
+    changeMessageVisibility,
+    deleteMessage,
+    receiveMessages,
+    publishMessage,
+    SQS_VISIBILITY_TIMEOUT_SECONDS,
+} from '@/lib/sqsClient'
 
 interface MemoMessage {
     memo_uuid: string
 }
 
 /**
+ * Keep extending the message visibility while it is being processed. Document extraction can run
+ * for minutes, which is longer than the default visibility timeout; without the heartbeat the
+ * message becomes visible again and a second worker processes it concurrently.
+ */
+function startVisibilityHeartbeat(message: Message): () => void {
+    if (!message.ReceiptHandle) {
+        return () => {}
+    }
+
+    const intervalMs = Math.max(1000, Math.floor((SQS_VISIBILITY_TIMEOUT_SECONDS * 1000) / 2))
+    const timer = setInterval(() => {
+        changeMessageVisibility(message).catch((error) => {
+            logger.warn({ err: error, messageId: message.MessageId }, 'Failed to extend SQS message visibility')
+        })
+    }, intervalMs)
+    timer.unref()
+
+    return () => clearInterval(timer)
+}
+
+/**
+ * Copy the message to the dead letter queue. Returns true only when the copy exists, so the
+ * caller never deletes the original message before it has been preserved somewhere else.
+ */
+async function moveToDeadLetterQueue(message: Message): Promise<boolean> {
+    if (!SQS_DLQ_QUEUE_URL) {
+        logger.error(
+            { messageId: message.MessageId },
+            'SQS_DLQ_QUEUE_URL is not set, keeping message on the queue instead of losing it'
+        )
+        Sentry.captureException(new Error('SQS_DLQ_QUEUE_URL is not set, message could not be dead lettered'))
+        return false
+    }
+
+    if (!message.Body) {
+        logger.error({ messageId: message.MessageId }, 'Cannot dead letter a message without a body')
+        return false
+    }
+
+    try {
+        await publishMessage(message.Body, SQS_DLQ_QUEUE_URL)
+        return true
+    } catch (error) {
+        logger.error(
+            { err: error, messageId: message.MessageId },
+            'Failed to publish message to the dead letter queue, keeping message on the queue'
+        )
+        Sentry.captureException(error)
+        return false
+    }
+}
+
+/**
  * Process a single SQS message
  */
-async function processMessage(orm: MikroORM, message: Message): Promise<void> {
+export async function processMessage(orm: MikroORM, message: Message): Promise<void> {
     if (!message.Body) {
-        logger.error({ messageId: message.MessageId }, 'Message has no body')
+        // Nothing can be processed or dead lettered, so drop it instead of receiving it forever
+        logger.error({ messageId: message.MessageId }, 'Message has no body, dropping it')
+        Sentry.captureException(new Error(`SQS message ${message.MessageId} has no body`))
+        if (message.ReceiptHandle) {
+            try {
+                await deleteMessage(message)
+            } catch (error) {
+                logger.error({ err: error, messageId: message.MessageId }, 'Failed to delete an empty message')
+            }
+        }
         return
     }
+
+    const stopHeartbeat = startVisibilityHeartbeat(message)
 
     try {
         const em = orm.em.fork()
@@ -27,19 +97,32 @@ async function processMessage(orm: MikroORM, message: Message): Promise<void> {
 
         // Delete message from queue after successful processing
         if (message.ReceiptHandle) {
-            await deleteMessage(message)
+            try {
+                await deleteMessage(message)
+            } catch (error) {
+                // Processing succeeded; the message will be redelivered and reprocessed.
+                logger.error({ err: error, messageId: message.MessageId }, 'Failed to delete processed message')
+            }
         }
     } catch (error) {
-        logger.error({ err: error }, 'Error processing message')
+        logger.error({ err: error, messageId: message.MessageId }, 'Error processing message')
         Sentry.captureException(error)
 
-        await deleteMessage(message)
-        if (!SQS_DLQ_QUEUE_URL) {
-            logger.error('SQS_DLQ_QUEUE_URL is not set, message will be lost')
-            Sentry.captureException(new Error('SQS_DLQ_QUEUE_URL is not set, message will be lost'))
-        } else {
-            await publishMessage(message.Body, SQS_DLQ_QUEUE_URL)
+        // Preserve the message in the DLQ first, then remove it from the main queue. When the copy
+        // cannot be made the message stays on the queue (and is retried) instead of being lost.
+        const movedToDlq = await moveToDeadLetterQueue(message)
+        if (movedToDlq && message.ReceiptHandle) {
+            try {
+                await deleteMessage(message)
+            } catch (deleteError) {
+                logger.error(
+                    { err: deleteError, messageId: message.MessageId },
+                    'Message was dead lettered but could not be deleted from the main queue'
+                )
+            }
         }
+    } finally {
+        stopHeartbeat()
     }
 }
 
@@ -54,8 +137,19 @@ async function pollMessages(orm: MikroORM): Promise<void> {
             logger.info({ messageCount: response.Messages.length }, 'Received messages from SQS')
 
             // Process all messages concurrently
-            await Promise.allSettled(response.Messages.map((message: Message) => processMessage(orm, message)))
-            logger.info({ messageCount: response.Messages.length }, 'Successfully processed and deleted messages')
+            const results = await Promise.allSettled(
+                response.Messages.map((message: Message) => processMessage(orm, message))
+            )
+
+            const failures = results.filter((result) => result.status === 'rejected')
+            for (const failure of failures) {
+                logger.error({ err: failure.reason }, 'SQS message processing failed')
+            }
+
+            logger.info(
+                { messageCount: response.Messages.length, failureCount: failures.length },
+                'Finished processing SQS message batch'
+            )
         } else {
             logger.debug('No messages received, continuing to poll...')
         }

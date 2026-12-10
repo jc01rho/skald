@@ -15,6 +15,13 @@ export const ChatInput = () => {
         }
     }, [isLoading, isStreaming])
 
+    // Leaving the playground must not leave the backend stream (and its LLM call) running
+    useEffect(() => {
+        return () => {
+            useChatStore.getState().stopStreaming()
+        }
+    }, [])
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
         if (!inputValue.trim() || isLoading || isStreaming) return

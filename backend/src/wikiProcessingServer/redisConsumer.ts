@@ -17,8 +17,20 @@ export async function runWikiRedisConsumer(orm: MikroORM): Promise<void> {
     logger.info({ channelName: WIKI_CHANNEL_NAME }, 'Subscribed to wiki Redis channel')
 
     await subscriber.subscribe(WIKI_CHANNEL_NAME, async (message) => {
-        const payload = JSON.parse(message) as WikiRefreshQueueMessage
-        const em = orm.em.fork()
-        await WikiCompilerService.processPendingRefreshes(em, undefined, payload.project_uuid || null)
+        let payload: WikiRefreshQueueMessage
+        try {
+            payload = JSON.parse(message) as WikiRefreshQueueMessage
+        } catch (error) {
+            // A malformed publish must not take the whole subscriber (and process) down.
+            logger.error({ err: error }, 'Discarded malformed wiki Redis message')
+            return
+        }
+
+        try {
+            const em = orm.em.fork()
+            await WikiCompilerService.processPendingRefreshes(em, undefined, payload.project_uuid || null)
+        } catch (error) {
+            logger.error({ err: error }, 'Error processing wiki Redis message')
+        }
     })
 }

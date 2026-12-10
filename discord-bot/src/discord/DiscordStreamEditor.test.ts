@@ -13,10 +13,13 @@ type FakeMessage = {
     edits: string[]
     replies: FakeMessage[]
     deleted: boolean
-    edit: (content: string) => Promise<FakeMessage>
-    reply: (content: string) => Promise<FakeMessage>
+    edit: (options: string | { content?: string | null }) => Promise<FakeMessage>
+    reply: (options: string | { content?: string }) => Promise<FakeMessage>
     delete: () => Promise<void>
 }
+
+const resolveContent = (options: string | { content?: string | null }): string =>
+    typeof options === 'string' ? options : options.content ?? ''
 
 const createFakeMessage = (): FakeMessage => {
     const message: FakeMessage = {
@@ -24,15 +27,16 @@ const createFakeMessage = (): FakeMessage => {
         edits: [],
         replies: [],
         deleted: false,
-        async edit(content: string) {
+        async edit(options: string | { content?: string | null }) {
+            const content = resolveContent(options)
             this.content = content
             this.edits.push(content)
             return this
         },
-        async reply(content: string) {
+        async reply(options: string | { content?: string }) {
             const reply = createFakeMessage()
-            reply.content = content
-            reply.edits.push(content)
+            reply.content = resolveContent(options)
+            reply.edits.push(reply.content)
             this.replies.push(reply)
             return reply
         },
@@ -73,20 +77,24 @@ test('finalize removes streaming cursor and keeps full content visible', async (
     assert.equal(rootMessage.content.includes('⏳'), false)
 })
 
-test('showError deletes stale streaming chunks', async () => {
+test('showError after finalize keeps the answer and posts the error separately', async () => {
     const rootMessage = createFakeMessage()
     const editor = new DiscordStreamEditor(rootMessage as never)
 
     editor.append('나'.repeat(2500))
     await editor.finalize()
 
+    const answerContent = rootMessage.content
     const extraMessage = rootMessage.replies[0]
     assert.ok(extraMessage)
 
     await editor.showError('실패했습니다')
 
-    assert.equal(rootMessage.content, '❌ Error: 실패했습니다')
-    assert.equal(extraMessage?.deleted, true)
+    assert.equal(rootMessage.content, answerContent)
+    assert.equal(rootMessage.content.includes('❌ Error:'), false)
+    assert.equal(extraMessage?.deleted, false)
+    assert.equal(rootMessage.replies.length, 2)
+    assert.equal(rootMessage.replies[1]?.content, '❌ Error: 실패했습니다')
 })
 
 test('setPreview shows preview content with searching status', async () => {

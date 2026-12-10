@@ -41,6 +41,33 @@ test('keeps automatic product filter for non-error-code product queries', () => 
     assert.equal(__testables__.detectProductId('엔터프라이즈 기능 설명해줘'), 'sparrow')
 })
 
+test('matches product keywords only as whole tokens', () => {
+    assert.equal(__testables__.detectProductId('scan 결과 좀 알려줘'), undefined)
+    assert.equal(__testables__.detectProductId('scanning 서비스가 뭐야?'), undefined)
+    assert.equal(__testables__.detectProductId('scaffold 구조 설명해줘'), undefined)
+    assert.equal(__testables__.detectProductId('sast 스캔 결과 알려줘'), 'sast')
+    assert.equal(__testables__.detectProductId('SCA 정책 설정 방법'), 'sca')
+    assert.equal(__testables__.detectProductId('sparrow-sca 버전 알려줘'), 'sparrow-sca')
+})
+
+test('expires conversation history entries after the TTL', () => {
+    const now = 1_000_000
+    __testables__.persistConversationHistory('ttl-key', [], '질문', '답변', now)
+
+    assert.equal(__testables__.readConversationHistory('ttl-key', now + 1000).length, 2)
+    assert.equal(__testables__.readConversationHistory('ttl-key', now + 60 * 60 * 1000 + 1).length, 0)
+})
+
+test('caps conversation history entry count and evicts the oldest', () => {
+    const now = 2_000_000
+    for (let index = 0; index < 250; index++) {
+        __testables__.persistConversationHistory(`cap-key-${index}`, [], '질문', '답변', now)
+    }
+
+    assert.deepEqual(__testables__.readConversationHistory('cap-key-0', now), [])
+    assert.equal(__testables__.readConversationHistory('cap-key-249', now).length, 2)
+})
+
 test('relaxes product filter for comparison and definition queries', () => {
     assert.equal(__testables__.shouldUseRelaxedProductFilter('전수분석과 수시분석의 차이를 설명해줘'), true)
     assert.equal(__testables__.shouldUseRelaxedProductFilter('엔터프라이즈 기능 정의가 뭐야?'), true)
