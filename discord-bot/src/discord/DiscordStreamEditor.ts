@@ -14,6 +14,8 @@ export class DiscordStreamEditor {
     private readonly MAX_LENGTH = 1900
     private readonly STREAMING_PREFIX = '⏳ 답변을 스트리밍하는 중입니다. 아래 내용이 실시간으로 이어집니다.\n\n'
     private readonly STREAMING_CURSOR = '▌'
+    // Model output must never ping @everyone/@here/roles; the replied user is still mentioned as before.
+    private readonly ALLOWED_MENTIONS = { parse: [] } as const
 
     constructor(message: Message) {
         this.message = message
@@ -145,18 +147,21 @@ export class DiscordStreamEditor {
     }
 
     private async syncMessages(chunks: string[]): Promise<void> {
-        await this.message.edit(chunks[0])
+        await this.message.edit({ content: chunks[0], allowedMentions: this.ALLOWED_MENTIONS })
 
         for (let index = 1; index < chunks.length; index++) {
             const targetIndex = index - 1
             const existing = this.extraMessages[targetIndex]
 
             if (existing) {
-                await existing.edit(chunks[index])
+                await existing.edit({ content: chunks[index], allowedMentions: this.ALLOWED_MENTIONS })
                 continue
             }
 
-            const created = await this.message.reply(chunks[index])
+            const created = await this.message.reply({
+                content: chunks[index],
+                allowedMentions: this.ALLOWED_MENTIONS,
+            })
             this.extraMessages.push(created)
         }
 
@@ -197,6 +202,20 @@ export class DiscordStreamEditor {
     }
 
     async showError(error: string): Promise<void> {
+        if (this.isFinalized) {
+            // The answer is already published; posting a separate message keeps it intact.
+            logger.error({ error }, 'Streaming error after finalize; posting error as a separate message')
+            try {
+                await this.message.reply({
+                    content: this.formatErrorMessage(error),
+                    allowedMentions: this.ALLOWED_MENTIONS,
+                })
+            } catch (replyError) {
+                logger.error({ replyError }, 'Failed to post post-finalize error message')
+            }
+            return
+        }
+
         this.isFinalized = true
         this.buffer = ''
 
@@ -205,13 +224,13 @@ export class DiscordStreamEditor {
             this.timer = null
         }
 
-        const errorMessage = `❌ Error: ${error.slice(0, 1800)}`
+        const errorMessage = this.formatErrorMessage(error)
 
         try {
             const nextEdit = this.editChain
                 .catch(() => undefined)
                 .then(async () => {
-                    await this.message.edit(errorMessage)
+                    await this.message.edit({ content: errorMessage, allowedMentions: this.ALLOWED_MENTIONS })
 
                     if (this.extraMessages.length > 0) {
                         const staleMessages = this.extraMessages.splice(0)
@@ -230,6 +249,10 @@ export class DiscordStreamEditor {
         } catch (editError) {
             logger.error({ editError }, 'Failed to show error message')
         }
+    }
+
+    private formatErrorMessage(error: string): string {
+        return `❌ Error: ${error.slice(0, 1800)}`
     }
 
     private readonly SEARCHING_PREFIX =
@@ -253,7 +276,7 @@ export class DiscordStreamEditor {
                     const displayContent = this.previewContent
                         ? `${this.PREVIEW_PREFIX}${this.previewContent}\n\n${prefix}`
                         : prefix
-                    await this.message.edit(displayContent)
+                    await this.message.edit({ content: displayContent, allowedMentions: this.ALLOWED_MENTIONS })
                     this.lastEditTime = Date.now()
                 })
 
@@ -276,7 +299,7 @@ export class DiscordStreamEditor {
                 .catch(() => undefined)
                 .then(async () => {
                     const displayContent = `${this.PREVIEW_PREFIX}${content}\n\n${this.SEARCHING_PREFIX}`
-                    await this.message.edit(displayContent)
+                    await this.message.edit({ content: displayContent, allowedMentions: this.ALLOWED_MENTIONS })
                     this.lastEditTime = Date.now()
                 })
 

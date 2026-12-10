@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { SkaldClient } from './SkaldClient.js'
@@ -56,7 +56,110 @@ test('chatStream yields transport_error instead of retrying after partial token 
     ])
 })
 
-test('chatStream keeps retrying pre-stream failures and returns error on last attempt', async () => {
+test('chatStream aborts a stream that goes idle between chunks', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    let fetchCalls = 0
+    global.fetch = (async () => {
+        fetchCalls += 1
+        return new Response(
+            new ReadableStream<Uint8Array>({
+                pull() {
+                    return new Promise<void>(() => undefined)
+                },
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+        )
+    }) as typeof fetch
+
+    const client = new SkaldClient({
+        baseUrl: 'http://localhost:3000',
+        apiKey: 'test-key',
+        projectId: 'test-project',
+    })
+
+    const iterator = client.chatStream('질문')[Symbol.asyncIterator]()
+    const nextEvent = iterator.next()
+
+    try {
+        // Drain microtasks so the client has registered its idle timer before the clock advances.
+        await new Promise((resolve) => setImmediate(resolve))
+        mock.timers.tick(60_000)
+
+        const result = await nextEvent
+
+        assert.equal(fetchCalls, 1)
+        assert.deepEqual(result.value, {
+            type: 'error',
+            content: 'Response stream idle timeout after 60000ms',
+        })
+    } finally {
+        mock.timers.reset()
+    }
+})
+
+test('chatStream retries only connection errors that never reached the server', async () => {
+    let fetchCalls = 0
+    global.fetch = (async () => {
+        fetchCalls += 1
+        throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+    }) as typeof fetch
+
+    const client = new SkaldClient({
+        baseUrl: 'http://localhost:3000',
+        apiKey: 'test-key',
+        projectId: 'test-project',
+    })
+
+    const events = []
+    for await (const event of client.chatStream('질문')) {
+        events.push(event)
+    }
+
+    assert.equal(fetchCalls, 3)
+    assert.deepEqual(events, [{ type: 'error', content: 'fetch failed' }])
+})
+
+test('chatStream retries explicit retryable statuses with backoff', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    let fetchCalls = 0
+    global.fetch = (async () => {
+        fetchCalls += 1
+        return new Response(JSON.stringify({ error: 'Service unavailable' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+        })
+    }) as typeof fetch
+
+    const client = new SkaldClient({
+        baseUrl: 'http://localhost:3000',
+        apiKey: 'test-key',
+        projectId: 'test-project',
+    })
+
+    const events: unknown[] = []
+    const collect = (async () => {
+        for await (const event of client.chatStream('질문')) {
+            events.push(event)
+        }
+    })()
+
+    try {
+        for (const delay of [1000, 2000]) {
+            await new Promise((resolve) => setImmediate(resolve))
+            mock.timers.tick(delay)
+        }
+        await collect
+    } finally {
+        mock.timers.reset()
+    }
+
+    assert.equal(fetchCalls, 3)
+    assert.deepEqual(events, [{ type: 'error', content: 'Service unavailable' }])
+})
+
+test('chatStream does not retry ambiguous transport failures', async () => {
     let fetchCalls = 0
     global.fetch = (async () => {
         fetchCalls += 1
@@ -74,8 +177,58 @@ test('chatStream keeps retrying pre-stream failures and returns error on last at
         events.push(event)
     }
 
-    assert.equal(fetchCalls, 3)
+    assert.equal(fetchCalls, 1)
     assert.deepEqual(events, [{ type: 'error', content: 'terminated' }])
+})
+
+test('chatStream does not retry when the stream fails after the response was accepted', async () => {
+    let fetchCalls = 0
+    global.fetch = (async () => {
+        fetchCalls += 1
+        return new Response(createSSEStream([], 'terminated'), {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+        })
+    }) as typeof fetch
+
+    const client = new SkaldClient({
+        baseUrl: 'http://localhost:3000',
+        apiKey: 'test-key',
+        projectId: 'test-project',
+    })
+
+    const events = []
+    for await (const event of client.chatStream('질문')) {
+        events.push(event)
+    }
+
+    assert.equal(fetchCalls, 1)
+    assert.deepEqual(events, [{ type: 'error', content: 'terminated' }])
+})
+
+test('chatStream does not retry non-retryable HTTP statuses', async () => {
+    let fetchCalls = 0
+    global.fetch = (async () => {
+        fetchCalls += 1
+        return new Response(JSON.stringify({ error: 'bad request' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+        })
+    }) as typeof fetch
+
+    const client = new SkaldClient({
+        baseUrl: 'http://localhost:3000',
+        apiKey: 'test-key',
+        projectId: 'test-project',
+    })
+
+    const events = []
+    for await (const event of client.chatStream('질문')) {
+        events.push(event)
+    }
+
+    assert.equal(fetchCalls, 1)
+    assert.deepEqual(events, [{ type: 'error', content: 'bad request' }])
 })
 
 test('chatStream yields preview event when backend sends it', async () => {
