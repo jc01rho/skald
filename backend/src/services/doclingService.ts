@@ -2,7 +2,9 @@ import { generateS3Key, generatePresignedUrl } from '@/lib/s3Utils'
 import { DOCLING_SERVICE_URL } from '@/settings'
 
 // Document conversion legitimately takes minutes; override with DOCUMENT_EXTRACTION_TIMEOUT_MS.
-const DOCUMENT_EXTRACTION_TIMEOUT_MS = parseInt(process.env.DOCUMENT_EXTRACTION_TIMEOUT_MS || '300000', 10)
+const configuredTimeoutMs = Number(process.env.DOCUMENT_EXTRACTION_TIMEOUT_MS)
+const DOCUMENT_EXTRACTION_TIMEOUT_MS =
+    Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs > 0 ? configuredTimeoutMs : 300000
 
 interface DoclingConvertRequest {
     sources: Array<{
@@ -68,7 +70,7 @@ export class DoclingService {
 
             return result.document.md_content
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') {
+            if ((error as { name?: unknown } | null)?.name === 'AbortError') {
                 throw new Error(`Docling conversion timed out after ${this.CONVERT_TIMEOUT_MS}ms`)
             }
             throw error

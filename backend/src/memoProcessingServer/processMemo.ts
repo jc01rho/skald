@@ -81,30 +81,37 @@ const runMemoProcessingAgents = async (em: EntityManager, memoUuid: string) => {
 
     const content = row.content
 
-    // Re-processing replaces the memo's chunks and summary. Without deleting the old rows first,
-    // repeated reprocessing creates duplicate chunks (root cause of DB bloat: 4.4M parent chunks
-    // for ~15K memos). The delete and the re-insert run in one transaction so a failed attempt
-    // (e.g. embedding error) rolls the deletes back and keeps the previous chunks, instead of
-    // leaving the memo with none. Child chunks must be deleted before parent chunks to avoid FK
-    // constraint violations on parent_chunk_id.
-    await em.transactional(async (tx) => {
-        const conn = tx.getConnection()
-        const ctx = tx.getTransactionContext()
+    // Build the new chunks and summary first. The embedding and LLM calls must not hold a DB
+    // transaction open, so the entities are only staged on a fork; nothing is written yet.
+    const work = em.fork()
+    const staged = [createMemoChunks(work, row.memo_uuid, row.project_id, content, row.title)]
+
+    // Summaries run for whichever provider settings.ts accepts, instead of a stale provider list.
+    if (SUPPORTED_LLM_PROVIDERS.includes(LLM_PROVIDER)) {
+        // staged.push(extractTagsFromMemo(work, row.memo_uuid, content, row.project_id))
+        staged.push(generateMemoSummary(work, row.memo_uuid, content, row.project_id))
+    }
+
+    await Promise.all(staged)
+
+    // Swap the old rows for the new ones in one short transaction. Without deleting the old rows,
+    // repeated reprocessing creates duplicate chunks (root cause of DB bloat: 4.4M parent chunks for
+    // ~15K memos); doing it atomically means a failed attempt keeps the previous chunks instead of
+    // leaving the memo with none. Child chunks go before parent chunks (FK on parent_chunk_id).
+    await work.begin()
+    try {
+        const conn = work.getConnection()
+        const ctx = work.getTransactionContext()
         await conn.execute(`DELETE FROM skald_memochunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
         await conn.execute(`DELETE FROM skald_memoparentchunk WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
         await conn.execute(`DELETE FROM skald_memosummary WHERE memo_id = ?`, [row.memo_uuid], 'all', ctx)
-        logger.info({ memoUuid: row.memo_uuid }, 'Cleared existing chunks and summaries before re-processing')
-
-        const promises = [createMemoChunks(tx, row.memo_uuid, row.project_id, content, row.title)]
-
-        // Summaries run for whichever provider settings.ts accepts, instead of a stale provider list.
-        if (SUPPORTED_LLM_PROVIDERS.includes(LLM_PROVIDER)) {
-            // promises.push(extractTagsFromMemo(tx, row.memo_uuid, content, row.project_id))
-            promises.push(generateMemoSummary(tx, row.memo_uuid, content, row.project_id))
-        }
-
-        await Promise.all(promises)
-    })
+        await work.flush()
+        await work.commit()
+    } catch (error) {
+        await work.rollback()
+        throw error
+    }
+    logger.info({ memoUuid: row.memo_uuid }, 'Replaced chunks and summaries for memo')
 }
 
 export const processMemo = async (em: EntityManager, memoUuid: string) => {

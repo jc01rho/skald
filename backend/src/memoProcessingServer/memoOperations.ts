@@ -156,6 +156,9 @@ const _createParentChunk = (
  *
  * This provides precise semantic search (small chunks) while maintaining
  * rich context for LLM responses (large chunks).
+ *
+ * The chunks are only persisted on `em`; the caller flushes them, so the embedding calls here never
+ * run inside the caller's write transaction.
  */
 export const createMemoChunks = async (
     em: EntityManager,
@@ -183,7 +186,7 @@ export const createMemoChunks = async (
             parent_chunk: singleParent,
             parent_chunk_uuid: singleParent.uuid,
         })
-        await em.persistAndFlush([singleParent, singleChild])
+        em.persist([singleParent, singleChild])
         logger.info({ memoUuid, contentLength: content.length }, 'Created single chunk for short document')
         return
     }
@@ -232,7 +235,7 @@ export const createMemoChunks = async (
         globalChildIndex += childChunksText.length
     }
     // Persist all chunks in order: parents first (for FK integrity), then children
-    await em.persistAndFlush([...allParentChunks, ...allChildChunks])
+    em.persist([...allParentChunks, ...allChildChunks])
     logger.info(
         {
             memoUuid,
@@ -253,6 +256,9 @@ export const extractTagsFromMemo = async (em: EntityManager, memoUuid: string, c
     await em.persistAndFlush(memoTags)
 }
 
+/**
+ * Generates the memo summary and persists it on `em`; the caller flushes it.
+ */
 export const generateMemoSummary = async (em: EntityManager, memoUuid: string, content: string, projectId: string) => {
     const truncatedContent = truncateContentForLLM(content)
     const summary = await memoSummaryAgent.summarize(truncatedContent)
@@ -264,5 +270,5 @@ export const generateMemoSummary = async (em: EntityManager, memoUuid: string, c
         summary: summary.summary,
         embedding_v2: JSON.stringify(embedding) as any,
     })
-    await em.persistAndFlush(memoSummary)
+    em.persist(memoSummary)
 }

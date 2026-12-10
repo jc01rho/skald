@@ -405,6 +405,9 @@ export const updateMemo = async (req: Request, res: Response) => {
 
                 memo.content_length = newContent.length
                 memo.content_hash = nextContentHash
+                // Marks the memo as waiting for processing, so the stuck-memo sweeper re-publishes it
+                // if the post-commit queue publish below fails.
+                memo.processing_status = 'received'
 
                 await em.nativeDelete(MemoSummary, { memo })
                 await em.nativeDelete(MemoTag, { memo })
@@ -438,9 +441,12 @@ export const updateMemo = async (req: Request, res: Response) => {
         try {
             await sendMemoForAsyncProcessing(memo)
         } catch (error) {
-            // the transaction is already committed, so do not roll it back
-            logger.error({ err: error, memoUuid: memo.uuid }, 'Failed to enqueue memo for processing')
-            return res.status(503).json({ error: 'Service unavailable' })
+            // The update is committed and the memo is in 'received', so the stuck-memo sweeper
+            // re-publishes it; a client retry would not, because the content hash is now unchanged.
+            logger.error(
+                { err: error, memoUuid: memo.uuid },
+                'Failed to enqueue memo for processing; the stuck-memo sweeper will retry'
+            )
         }
     }
 

@@ -171,19 +171,37 @@ function discardMessage(msg: amqplib.ConsumeMessage): void {
         return
     }
 
-    if (RABBITMQ_DLQ_QUEUE_NAME) {
-        try {
-            channel.sendToQueue(RABBITMQ_DLQ_QUEUE_NAME, msg.content, {
+    if (!RABBITMQ_DLQ_QUEUE_NAME) {
+        channel.ack(msg)
+        return
+    }
+
+    // Acknowledge the original only after the broker confirmed the dead-letter copy; otherwise the
+    // message stays unacknowledged and is redelivered when the channel closes, instead of being lost.
+    const keepOriginal = (error: unknown) => {
+        logger.error({ err: error }, 'Failed to publish message to the dead letter queue; keeping the original')
+    }
+
+    try {
+        channel.sendToQueue(
+            RABBITMQ_DLQ_QUEUE_NAME,
+            msg.content,
+            {
                 persistent: true,
                 contentType: msg.properties?.contentType,
                 headers: msg.properties?.headers,
-            })
-        } catch (error) {
-            logger.error({ err: error }, 'Failed to publish message to the dead letter queue')
-        }
+            },
+            (error?: Error | null) => {
+                if (error) {
+                    keepOriginal(error)
+                    return
+                }
+                channel.ack(msg)
+            }
+        )
+    } catch (error) {
+        keepOriginal(error)
     }
-
-    channel.ack(msg)
 }
 
 /**

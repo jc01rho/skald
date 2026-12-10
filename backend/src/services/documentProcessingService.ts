@@ -3,7 +3,9 @@ import { DATALAB_API_KEY, DOCUMENT_EXTRACTION_PROVIDER } from '@/settings'
 import { DoclingService } from './doclingService'
 
 // Document extraction legitimately takes minutes; override with DOCUMENT_EXTRACTION_TIMEOUT_MS.
-const DOCUMENT_EXTRACTION_TIMEOUT_MS = parseInt(process.env.DOCUMENT_EXTRACTION_TIMEOUT_MS || '300000', 10)
+const configuredTimeoutMs = Number(process.env.DOCUMENT_EXTRACTION_TIMEOUT_MS)
+const DOCUMENT_EXTRACTION_TIMEOUT_MS =
+    Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs > 0 ? configuredTimeoutMs : 300000
 
 interface MarkerJobResponse {
     success: boolean
@@ -127,13 +129,13 @@ export class DocumentProcessingService {
     }
 
     /**
-     * Only send the provider key to the configured provider host. `request_check_url` is echoed
+     * Only send the provider key to the configured provider origin (scheme, host and port). `request_check_url` is echoed
      * back by the provider, so a URL pointing anywhere else must not receive the key.
      */
     private static apiHeaders(url: string): Record<string, string> {
         if (!DATALAB_API_KEY) return {}
         try {
-            return new URL(url).host === new URL(this.MARKER_API_URL).host ? { 'X-API-Key': DATALAB_API_KEY } : {}
+            return new URL(url).origin === new URL(this.MARKER_API_URL).origin ? { 'X-API-Key': DATALAB_API_KEY } : {}
         } catch {
             return {}
         }
@@ -153,7 +155,7 @@ export class DocumentProcessingService {
         try {
             return await fn(controller.signal)
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') {
+            if ((error as { name?: unknown } | null)?.name === 'AbortError') {
                 throw new Error(`${label} timed out after ${timeoutMs}ms`)
             }
             throw error

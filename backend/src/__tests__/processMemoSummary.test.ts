@@ -42,19 +42,38 @@ const memoRow = {
     content: CONTENT,
 }
 
-function setUp() {
-    const execute = jest.fn().mockImplementation((sql: string) =>
-        Promise.resolve(sql.includes('FROM skald_memo') ? [memoRow] : [])
-    )
-    const tx = {
+function setUp(options: { flushError?: Error } = {}) {
+    const calls: string[] = []
+    const execute = jest.fn().mockImplementation((sql: string) => {
+        if (String(sql).trim().startsWith('DELETE FROM')) {
+            calls.push('delete')
+        }
+        return Promise.resolve(sql.includes('FROM skald_memo') ? [memoRow] : [])
+    })
+    const work = {
         getConnection: () => ({ execute }),
         getTransactionContext: () => TRANSACTION,
+        begin: jest.fn(async () => {
+            calls.push('begin')
+        }),
+        flush: jest.fn(async () => {
+            calls.push('flush')
+            if (options.flushError) {
+                throw options.flushError
+            }
+        }),
+        commit: jest.fn(async () => {
+            calls.push('commit')
+        }),
+        rollback: jest.fn(async () => {
+            calls.push('rollback')
+        }),
     }
     const em = {
         getConnection: () => ({ execute }),
-        transactional: jest.fn((cb: (inner: typeof tx) => unknown) => cb(tx)),
+        fork: jest.fn(() => work),
     }
-    return { em: em as unknown as EntityManager, emStub: em, execute, tx }
+    return { em: em as unknown as EntityManager, work, execute, calls }
 }
 
 beforeEach(() => {
@@ -76,25 +95,44 @@ describe('processMemo memo summary gating', () => {
 })
 
 describe('processMemo chunk replacement', () => {
-    it('deletes old chunks and summaries inside the write transaction so a failed attempt keeps them', async () => {
-        const { em, emStub, execute } = setUp()
-        ;(createMemoChunks as jest.Mock).mockRejectedValueOnce(new Error('embedding failed'))
+    it('builds chunks before opening the transaction, then swaps old rows for new ones atomically', async () => {
+        const { em, work, execute, calls } = setUp()
+        ;(createMemoChunks as jest.Mock).mockImplementation(async () => {
+            calls.push('build')
+        })
 
-        await expect(processMemo(em, MEMO_UUID)).rejects.toThrow('embedding failed')
+        await processMemo(em, MEMO_UUID)
 
-        expect(emStub.transactional).toHaveBeenCalledTimes(1)
+        expect(createMemoChunks).toHaveBeenCalledWith(work, MEMO_UUID, PROJECT_UUID, CONTENT, 'Memo title')
+        expect(calls).toEqual(['build', 'begin', 'delete', 'delete', 'delete', 'flush', 'commit'])
 
         const deleteCalls = execute.mock.calls.filter(([sql]) => String(sql).trim().startsWith('DELETE FROM'))
-        expect(deleteCalls).toHaveLength(3)
         for (const call of deleteCalls) {
             expect(call[2]).toBe('all')
             expect(call[3]).toBe(TRANSACTION)
         }
+    })
 
+    it('keeps the previous chunks when building the new ones fails', async () => {
+        const { em, work, execute } = setUp()
+        ;(createMemoChunks as jest.Mock).mockRejectedValueOnce(new Error('embedding failed'))
+
+        await expect(processMemo(em, MEMO_UUID)).rejects.toThrow('embedding failed')
+
+        expect(work.begin).not.toHaveBeenCalled()
+        expect(execute.mock.calls.some(([sql]) => String(sql).trim().startsWith('DELETE FROM'))).toBe(false)
         expect(updateMemoStatus).toHaveBeenLastCalledWith(
             expect.anything(),
             MEMO_UUID,
             expect.objectContaining({ processing_status: 'error' })
         )
+    })
+
+    it('rolls the deletes back when writing the new rows fails', async () => {
+        const { em, calls } = setUp({ flushError: new Error('insert failed') })
+
+        await expect(processMemo(em, MEMO_UUID)).rejects.toThrow('insert failed')
+
+        expect(calls).toEqual(['begin', 'delete', 'delete', 'delete', 'flush', 'rollback'])
     })
 })

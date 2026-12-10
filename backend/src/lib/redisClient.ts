@@ -95,6 +95,10 @@ export const redisIncrBy = async (key: string, value: number, setTTL: boolean = 
 }
 
 export const closeRedisClient = async (): Promise<void> => {
+    // A connection still in progress would otherwise register itself after this close.
+    if (!redisClient && redisClientPromise) {
+        await redisClientPromise.catch(() => undefined)
+    }
     if (redisClient) {
         await redisClient.quit()
         redisClient = null

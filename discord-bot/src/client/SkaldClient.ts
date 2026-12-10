@@ -4,7 +4,9 @@ const MAX_RETRIES = 3
 const RETRY_DELAYS_MS = [1000, 2000, 4000]
 const REQUEST_TIMEOUT_MS = 30_000
 const STREAM_IDLE_TIMEOUT_MS = 60_000
-const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504])
+// Only statuses that mean the request was not processed: a 500/502/504 may come after the server
+// already accepted the chat, and retrying it would create a duplicate.
+const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 503])
 // Codes Node's fetch reports when the connection itself could not be established,
 // i.e. the server never accepted the request.
 const RETRYABLE_CONNECTION_CODES = new Set([

@@ -59,6 +59,7 @@ const buildResponse = () => {
 describe('updateMemo queue publication order', () => {
     let callOrder: string[]
     let fakeEm: Record<string, jest.Mock>
+    let memo: Record<string, unknown>
 
     const installMocks = (options: FakeEmOptions = {}) => {
         callOrder = []
@@ -84,8 +85,9 @@ describe('updateMemo queue publication order', () => {
             }),
         }
 
-        const memo = {
+        memo = {
             uuid: 'memo-1',
+            processing_status: 'processed',
             title: 'memo title',
             content_hash: sha256(OLD_CONTENT),
             content_length: OLD_CONTENT.length,
@@ -150,7 +152,15 @@ describe('updateMemo queue publication order', () => {
         expect(res.status).toHaveBeenCalledWith(200)
     })
 
-    it('reports a queue-publish failure after commit without rolling back the committed transaction', async () => {
+    it('marks updated content as received so a failed publish is retried by the stuck-memo sweeper', async () => {
+        const res = buildResponse()
+
+        await updateMemo(buildRequest({ content: NEW_CONTENT }), res)
+
+        expect(memo.processing_status).toBe('received')
+    })
+
+    it('keeps the committed update when the queue publish fails after commit', async () => {
         installMocks()
         mockSendMemoForAsyncProcessing.mockImplementation(async () => {
             callOrder.push('sendMemoForAsyncProcessing')
@@ -163,6 +173,7 @@ describe('updateMemo queue publication order', () => {
         expect(fakeEm.commit).toHaveBeenCalled()
         expect(mockSendMemoForAsyncProcessing).toHaveBeenCalledTimes(1)
         expect(fakeEm.rollback).not.toHaveBeenCalled()
-        expect(res.status).toHaveBeenCalledWith(503)
+        expect(memo.processing_status).toBe('received')
+        expect(res.status).toHaveBeenCalledWith(200)
     })
 })

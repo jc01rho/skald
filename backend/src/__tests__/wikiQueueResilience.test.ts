@@ -201,4 +201,74 @@ describe('wiki queue resilience', () => {
             expect(request.process_completed_at).toBeInstanceOf(Date)
         })
     })
+    describe('atomic refresh-request claim', () => {
+        beforeEach(() => {
+            jest.spyOn(WikiCompilerService, 'isEnabled').mockReturnValue(true)
+            jest.spyOn(WikiCompilerService, 'cleanupStaleRequests').mockResolvedValue(0)
+        })
+
+        it('claims with one locking UPDATE and returns only the rows that statement returned', async () => {
+            const execute = jest
+                .fn()
+                .mockResolvedValueOnce([
+                    { uuid: 'req-1', raw_source_document_id: 'doc-1' },
+                    { uuid: 'req-2', raw_source_document_id: 'doc-1' },
+                    { uuid: 'req-3', raw_source_document_id: 'doc-2' },
+                ])
+                .mockResolvedValueOnce([])
+            const em: any = { fork: () => ({ getConnection: () => ({ execute }) }) }
+
+            const claimed = await WikiCompilerService.claimProjectBatch(em, 'project-1', 5)
+
+            expect(claimed).toEqual(['req-1', 'req-3'])
+            const [claimSql, claimParams] = execute.mock.calls[0]
+            expect(claimSql).toContain('FOR UPDATE SKIP LOCKED')
+            expect(claimSql).toContain("WHERE r.uuid = c.uuid")
+            expect(claimSql).toContain("AND r.status = 'pending'")
+            expect(claimParams.slice(0, 2)).toEqual(['project-1', 5])
+            const claimToken = claimParams[2]
+            expect(typeof claimToken).toBe('string')
+
+            // The duplicate for doc-1 is completed only if this worker still owns it.
+            const [supersedeSql, supersedeParams] = execute.mock.calls[1]
+            expect(supersedeSql).toContain('AND claim_token = ?')
+            expect(supersedeParams).toEqual(['req-2', claimToken])
+        })
+
+        it('claims nothing when another worker already took every pending row', async () => {
+            const execute = jest.fn().mockResolvedValueOnce([])
+            const em: any = { fork: () => ({ getConnection: () => ({ execute }) }) }
+
+            await expect(WikiCompilerService.claimProjectBatch(em, 'project-1', 5)).resolves.toEqual([])
+            expect(execute).toHaveBeenCalledTimes(1)
+        })
+
+        it('does not compile a request whose status transition lost the race', async () => {
+            const request: any = {
+                uuid: 'request-1',
+                status: 'claimed',
+                claim_token: 'token-of-other-worker',
+                metadata: {},
+                project: { uuid: 'project-1', name: 'Project One' },
+                raw_source_document: { uuid: 'doc-1', title: 'Doc One', source_type: 'memo', metadata: {} },
+            }
+            const execute = jest.fn().mockResolvedValue([])
+            const em: any = {
+                findOne: jest.fn(async () => request),
+                find: jest.fn().mockResolvedValue([]),
+                persist: jest.fn(),
+                flush: jest.fn(),
+                getConnection: () => ({ execute }),
+            }
+
+            await WikiCompilerService.processRefreshRequest({ fork: () => em } as any, 'request-1')
+
+            const [transitionSql, transitionParams] = execute.mock.calls[0]
+            expect(transitionSql).toContain("AND status IN ('pending', 'claimed')")
+            expect(transitionSql).toContain('AND (claim_token IS NULL OR claim_token = ?)')
+            expect(transitionParams).toEqual(['token-of-other-worker', 'request-1', 'token-of-other-worker'])
+            expect(mockInvoke).not.toHaveBeenCalled()
+            expect(em.flush).not.toHaveBeenCalled()
+        })
+    })
 })
