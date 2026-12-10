@@ -150,7 +150,7 @@ export class LLMService {
                 model: modelSlug,
                 apiKey,
                 configuration,
-                temperature: supportsTemperature(modelSlug) ? temperature : undefined,
+                ...(supportsTemperature(modelSlug) ? { temperature } : {}),
             })
         } else {
             throw new Error(`Unsupported LLM provider: ${provider}. Supported providers: cli-proxy-api`)
