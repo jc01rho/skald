@@ -260,12 +260,55 @@ export const api = {
 
                 const decoder = new TextDecoder()
                 let buffer = ''
+                let sawTerminalEvent = false
+
+                const emitEvent = (line: string) => {
+                    if (!line.startsWith('data: ')) {
+                        return true
+                    }
+
+                    try {
+                        const jsonData: ApiStreamData = JSON.parse(line.slice(6))
+                        if (jsonData.type === 'done' || jsonData.type === 'error') {
+                            sawTerminalEvent = true
+                        }
+                        onMessage(jsonData)
+                        return true
+                    } catch (error) {
+                        console.error('Error parsing SSE message:', error)
+                        if (onError) {
+                            onError({ error: 'Failed to parse SSE message' })
+                        }
+                        return false
+                    }
+                }
 
                 const readStream = () => {
                     reader
                         .read()
                         .then(({ done, value }) => {
+                            // A caller-initiated abort must not report an error nor complete
+                            if (controller.signal.aborted) {
+                                return
+                            }
+
                             if (done) {
+                                // Flush whatever was left buffered before the stream closed
+                                buffer += decoder.decode()
+                                const remainingLines = buffer.split('\n')
+                                buffer = ''
+
+                                let trailingLineParsed = true
+                                for (const line of remainingLines) {
+                                    if (line.trim() === '') continue
+                                    trailingLineParsed = emitEvent(line) && trailingLineParsed
+                                }
+
+                                // Without a terminal event the stream ended prematurely:
+                                // report it so callers can reset their streaming state
+                                if (!sawTerminalEvent && trailingLineParsed && onError) {
+                                    onError({ error: 'Stream ended before completion' })
+                                }
                                 return
                             }
 
@@ -275,22 +318,16 @@ export const api = {
 
                             for (const line of lines) {
                                 if (line.trim() === '') continue
-                                if (line.startsWith('data: ')) {
-                                    try {
-                                        const jsonData = JSON.parse(line.slice(6))
-                                        onMessage(jsonData)
-                                    } catch (error) {
-                                        console.error('Error parsing SSE message:', error)
-                                        if (onError) {
-                                            onError({ error: 'Failed to parse SSE message' })
-                                        }
-                                    }
-                                }
+                                emitEvent(line)
                             }
 
                             readStream()
                         })
                         .catch((error) => {
+                            if (controller.signal.aborted) {
+                                return
+                            }
+
                             console.error('Stream read error:', error)
                             if (onError) {
                                 onError(error)
@@ -301,6 +338,10 @@ export const api = {
                 readStream()
             })
             .catch((error) => {
+                if (controller.signal.aborted) {
+                    return
+                }
+
                 console.error('Fetch error:', error)
                 if (onError) {
                     onError(error)
