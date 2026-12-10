@@ -175,13 +175,21 @@ export class HybridSearchService {
                 ? this.bm25Search(project, queryText, searchBudget, filters ? [filters] : undefined)
                 : Promise.resolve([]),
         ])
-        // Vector and BM25 results are already sorted by their respective scores
-        const combined = this.combineScoresRRF(vectorResults, bm25Results, vectorWeight, bm25Weight)
+        // A sub-search returns null when its query failed. The live request still degrades gracefully
+        // to the surviving branch, but a degraded result must never be cached (it would be served
+        // unchanged for the whole TTL after a transient database error).
+        const isDegraded = vectorResults === null || bm25Results === null
+        const combined = this.combineScoresRRF(vectorResults ?? [], bm25Results ?? [], vectorWeight, bm25Weight)
         const finalResults = combined
             .map((result) => applyDocumentTypeBias(queryText, result))
             .sort((a, b) => b.hybrid_score - a.hybrid_score)
             .slice(0, topK)
-        await cacheSearchResults(queryText, cacheScope, finalResults)
+
+        if (isDegraded) {
+            logger.warn({ query: queryText.slice(0, 50) }, 'Hybrid search: skipped caching degraded result')
+        } else {
+            await cacheSearchResults(queryText, cacheScope, finalResults)
+        }
 
         return finalResults
     }
@@ -195,16 +203,14 @@ export class HybridSearchService {
         topK: number,
         similarityThreshold: number,
         filters?: MemoFilter[]
-    ): Promise<
-        Array<{
-            uuid: string
-            chunk_content: string
-            memo_uuid: string
-            memo_title?: string
-            doc_type?: string
-            vector_score: number
-        }>
-    > {
+    ): Promise<Array<{
+        uuid: string
+        chunk_content: string
+        memo_uuid: string
+        memo_title?: string
+        doc_type?: string
+        vector_score: number
+    }> | null> {
         const { whereConditions, params } = buildFilterConditions(filters || [])
         const allParams = [
             JSON.stringify(embeddingVector),
@@ -254,7 +260,7 @@ export class HybridSearchService {
             }))
         } catch (error) {
             logger.error({ err: error }, 'Vector search error in hybrid search')
-            return []
+            return null
         }
     }
 
@@ -266,16 +272,14 @@ export class HybridSearchService {
         queryText: string,
         topK: number,
         filters?: MemoFilter[]
-    ): Promise<
-        Array<{
-            uuid: string
-            chunk_content: string
-            memo_uuid: string
-            memo_title?: string
-            doc_type?: string
-            bm25_score: number
-        }>
-    > {
+    ): Promise<Array<{
+        uuid: string
+        chunk_content: string
+        memo_uuid: string
+        memo_title?: string
+        doc_type?: string
+        bm25_score: number
+    }> | null> {
         const detectedLanguage = detectLanguage(queryText)
         const isCJK =
             detectedLanguage === Language.KOREAN ||
@@ -297,9 +301,13 @@ export class HybridSearchService {
         queryText: string,
         topK: number,
         filters?: MemoFilter[]
-    ): Promise<
-        Array<{ uuid: string; chunk_content: string; memo_uuid: string; memo_title?: string; bm25_score: number }>
-    > {
+    ): Promise<Array<{
+        uuid: string
+        chunk_content: string
+        memo_uuid: string
+        memo_title?: string
+        bm25_score: number
+    }> | null> {
         const { whereConditions, params } = buildFilterConditions(filters || [])
         const allParams = [
             queryText,
@@ -361,7 +369,7 @@ export class HybridSearchService {
             }))
         } catch (error) {
             logger.error({ err: error }, 'BM25 search error in hybrid search')
-            return []
+            return null
         }
     }
 
@@ -370,16 +378,14 @@ export class HybridSearchService {
         queryText: string,
         topK: number,
         filters?: MemoFilter[]
-    ): Promise<
-        Array<{
-            uuid: string
-            chunk_content: string
-            memo_uuid: string
-            memo_title?: string
-            doc_type?: string
-            bm25_score: number
-        }>
-    > {
+    ): Promise<Array<{
+        uuid: string
+        chunk_content: string
+        memo_uuid: string
+        memo_title?: string
+        doc_type?: string
+        bm25_score: number
+    }> | null> {
         const { whereConditions, params } = buildFilterConditions(filters || [])
         const sanitizedQuery = queryText.trim()
         const allParams = [sanitizedQuery, sanitizedQuery, sanitizedQuery, project.uuid, ...params, topK]
@@ -429,7 +435,7 @@ export class HybridSearchService {
             }))
         } catch (error) {
             logger.error({ err: error }, 'Trigram search error in hybrid search')
-            return []
+            return null
         }
     }
 
