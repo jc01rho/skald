@@ -31,6 +31,13 @@ app = FastAPI(title="Embedding Service", version="1.0.0")
 global_httpx_client = httpx.AsyncClient(timeout=300.0)
 
 
+@app.on_event("startup")
+async def startup_event():
+    global global_httpx_client
+    if global_httpx_client.is_closed:
+        global_httpx_client = httpx.AsyncClient(timeout=300.0)
+
+
 @app.on_event("shutdown")
 async def shutdown_event():
     await global_httpx_client.aclose()
@@ -58,6 +65,12 @@ CLI_PROXY_API_KEY = os.getenv("CLI_PROXY_API_KEY", "")
 CLI_PROXY_API_BASE_URL = os.getenv("CLI_PROXY_API_BASE_URL", "")
 CLI_PROXY_MODELS_STR = os.getenv("CLI_PROXY_MODELS", "")
 CLI_PROXY_MODELS = [m.strip() for m in CLI_PROXY_MODELS_STR.split(",") if m.strip()]
+# Models that reject sampling fields entirely; never send them a temperature
+NO_TEMPERATURE_MODELS = {
+    m.strip()
+    for m in os.getenv("NO_TEMPERATURE_MODELS", "aws-bedrock/gpt-6-luna").split(",")
+    if m.strip()
+}
 
 # OPENROUTER_API_KEY removed as per user request
 # External embedding service URL (e.g., vLLM, TGI, or custom embedding server)
@@ -172,6 +185,10 @@ def _resolve_provider_model(env_var: str, requested_model: str) -> str:
     return configured or requested_model
 
 
+def _supports_temperature(model: str) -> bool:
+    return model not in NO_TEMPERATURE_MODELS
+
+
 # Dimension error cooldown management
 class DimensionErrorCooldown:
     """
@@ -211,7 +228,7 @@ class ChatCompletionRequest(BaseModel):
     model: str
     messages: list[ChatMessage]
     stream: bool = False
-    temperature: Optional[float] = 0.7
+    temperature: Optional[float] = None
     max_tokens: Optional[int] = None
     llm_provider: Optional[str] = None
 
@@ -390,25 +407,23 @@ def normalize_embedding(embedding: list[float]) -> list[float]:
 
 async def get_ollama_embedding(text: str) -> list[float]:
     """Get embedding from Ollama API"""
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        try:
-            response = await client.post(
-                f"{OLLAMA_BASE_URL}/api/embeddings",
-                json={"model": EMBEDDING_MODEL, "prompt": text},
-            )
-            response.raise_for_status()
-            data = response.json()
-            return data["embedding"]
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Ollama API error: {e.response.status_code} - {e.response.text}"
-            )
-            raise HTTPException(status_code=502, detail=f"Ollama API error: {str(e)}")
-        except Exception as e:
-            logger.error(f"Failed to get embedding from Ollama: {str(e)}")
-            raise HTTPException(
-                status_code=500, detail=f"Ollama connection failed: {str(e)}"
-            )
+    try:
+        response = await global_httpx_client.post(
+            f"{OLLAMA_BASE_URL}/api/embeddings",
+            json={"model": EMBEDDING_MODEL, "prompt": text},
+            timeout=30.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data["embedding"]
+    except httpx.HTTPStatusError as e:
+        logger.error(f"Ollama API error: {e.response.status_code} - {e.response.text}")
+        raise HTTPException(status_code=502, detail=f"Ollama API error: {str(e)}")
+    except Exception as e:
+        logger.error(f"Failed to get embedding from Ollama: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Ollama connection failed: {str(e)}"
+        )
 
 
 async def get_external_embedding(text: str) -> list[float]:
@@ -416,57 +431,57 @@ async def get_external_embedding(text: str) -> list[float]:
     Get embedding from external embedding service (vLLM, TGI, or OpenAI-compatible API).
     Supports both OpenAI-compatible format and simple embedding format.
     """
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        try:
-            # Try OpenAI-compatible format first
-            response = await client.post(
-                EXTERNAL_EMBEDDING_URL,
-                json={"model": EMBEDDING_MODEL, "input": text},
-                headers={"Content-Type": "application/json"},
+    try:
+        # Try OpenAI-compatible format first
+        response = await global_httpx_client.post(
+            EXTERNAL_EMBEDDING_URL,
+            json={"model": EMBEDDING_MODEL, "input": text},
+            headers={"Content-Type": "application/json"},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        # Handle different response formats
+        if "data" in data and len(data["data"]) > 0:
+            # OpenAI-compatible format: {"data": [{"embedding": [...]}]}
+            embedding = data["data"][0]["embedding"]
+        elif "embedding" in data:
+            # Simple format: {"embedding": [...]}
+            embedding = data["embedding"]
+        elif "embeddings" in data:
+            # Alternative format: {"embeddings": [[...]]}
+            embedding = (
+                data["embeddings"][0]
+                if isinstance(data["embeddings"][0], list)
+                else data["embeddings"]
             )
-            response.raise_for_status()
-            data = response.json()
-
-            # Handle different response formats
-            if "data" in data and len(data["data"]) > 0:
-                # OpenAI-compatible format: {"data": [{"embedding": [...]}]}
-                embedding = data["data"][0]["embedding"]
-            elif "embedding" in data:
-                # Simple format: {"embedding": [...]}
-                embedding = data["embedding"]
-            elif "embeddings" in data:
-                # Alternative format: {"embeddings": [[...]]}
-                embedding = (
-                    data["embeddings"][0]
-                    if isinstance(data["embeddings"][0], list)
-                    else data["embeddings"]
-                )
-            else:
-                logger.error(
-                    f"Unexpected response format from external embedding service: {data.keys()}"
-                )
-                raise HTTPException(
-                    status_code=500, detail=f"Unexpected response format: {data.keys()}"
-                )
-
-            logger.debug(
-                f"Got embedding from external service, dimension: {len(embedding)}"
-            )
-            return embedding
-
-        except httpx.HTTPStatusError as e:
+        else:
             logger.error(
-                f"External embedding API error: {e.response.status_code} - {e.response.text}"
+                f"Unexpected response format from external embedding service: {data.keys()}"
             )
             raise HTTPException(
-                status_code=502, detail=f"External embedding API error: {str(e)}"
+                status_code=500, detail=f"Unexpected response format: {data.keys()}"
             )
-        except Exception as e:
-            logger.error(f"Failed to get embedding from external service: {str(e)}")
-            raise HTTPException(
-                status_code=500,
-                detail=f"External embedding connection failed: {str(e)}",
-            )
+
+        logger.debug(
+            f"Got embedding from external service, dimension: {len(embedding)}"
+        )
+        return embedding
+
+    except httpx.HTTPStatusError as e:
+        logger.error(
+            f"External embedding API error: {e.response.status_code} - {e.response.text}"
+        )
+        raise HTTPException(
+            status_code=502, detail=f"External embedding API error: {str(e)}"
+        )
+    except Exception as e:
+        logger.error(f"Failed to get embedding from external service: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"External embedding connection failed: {str(e)}",
+        )
 
 
 def _gemini_call(
@@ -600,27 +615,25 @@ async def get_gemini_embedding(text: str, usage: str = "storage") -> list[float]
 
 async def get_ollama_rerank_embedding(text: str) -> list[float]:
     """Get embedding from Ollama API using the rerank model"""
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        try:
-            response = await client.post(
-                f"{OLLAMA_BASE_URL}/api/embeddings",
-                json={"model": RERANK_MODEL, "prompt": text},
-            )
-            response.raise_for_status()
-            data = response.json()
-            return data["embedding"]
-        except httpx.HTTPStatusError as e:
-            logger.error(
-                f"Ollama rerank API error: {e.response.status_code} - {e.response.text}"
-            )
-            raise HTTPException(
-                status_code=502, detail=f"Ollama rerank API error: {str(e)}"
-            )
-        except Exception as e:
-            logger.error(f"Failed to get rerank embedding from Ollama: {str(e)}")
-            raise HTTPException(
-                status_code=500, detail=f"Ollama rerank connection failed: {str(e)}"
-            )
+    try:
+        response = await global_httpx_client.post(
+            f"{OLLAMA_BASE_URL}/api/embeddings",
+            json={"model": RERANK_MODEL, "prompt": text},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data["embedding"]
+    except httpx.HTTPStatusError as e:
+        logger.error(
+            f"Ollama rerank API error: {e.response.status_code} - {e.response.text}"
+        )
+        raise HTTPException(status_code=502, detail=f"Ollama rerank API error: {str(e)}")
+    except Exception as e:
+        logger.error(f"Failed to get rerank embedding from Ollama: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Ollama rerank connection failed: {str(e)}"
+        )
 
 
 def cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
@@ -849,7 +862,10 @@ async def embed(request: EmbedRequest):
                 if usage == "search"
                 else request.content
             )
-            embedding = embedding_model.encode(processed_content).tolist()
+            embedding = await run_in_threadpool(
+                embedding_model.encode, processed_content
+            )
+            embedding = embedding.tolist()
         else:
             raise HTTPException(
                 status_code=501, detail=f"Provider {EMBEDDING_PROVIDER} not implemented"
@@ -893,7 +909,10 @@ async def v1_embeddings(request: OpenAIEmbedRequest):
                 processed_content = (
                     preprocess_korean_query(content) if usage == "search" else content
                 )
-                embedding = embedding_model.encode(processed_content).tolist()
+                encoded = await run_in_threadpool(
+                    embedding_model.encode, processed_content
+                )
+                embedding = encoded.tolist()
             elif EMBEDDING_PROVIDER == "gemini":
                 embedding = await get_gemini_embedding(content, usage=usage)
             else:
@@ -1393,7 +1412,7 @@ memo_throttler = MemoProcessingThrottler(run_duration=120.0, cooldown_duration=1
 async def _call_siliconflow(
     messages: list[dict],
     model: str,
-    temperature: float = 0.7,
+    temperature: float | None = None,
     max_tokens: int = 4095,
     stream: bool = False,
 ):
@@ -1414,7 +1433,6 @@ async def _call_siliconflow(
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": stream,
         "enable_thinking": False,
@@ -1426,11 +1444,17 @@ async def _call_siliconflow(
         "n": 1,
     }
 
+    if temperature is not None and _supports_temperature(model):
+        payload["temperature"] = temperature
+
     if is_json:
         payload["response_format"] = {"type": "json_object"}
 
     if stream:
-        return await global_httpx_client.post(url, json=payload, headers=headers)
+        stream_request = global_httpx_client.build_request(
+            "POST", url, json=payload, headers=headers
+        )
+        return await global_httpx_client.send(stream_request, stream=True)
     else:
         response = await global_httpx_client.post(url, json=payload, headers=headers)
         response.raise_for_status()
@@ -1466,7 +1490,7 @@ async def _stream_siliconflow_response(response, model_name):
 async def _call_openrouter(
     messages: list[dict],
     model: str,
-    temperature: float = 0.7,
+    temperature: float | None = None,
     max_tokens: int = 4096,
     stream: bool = False,
 ):
@@ -1486,13 +1510,18 @@ async def _call_openrouter(
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": stream,
     }
 
+    if temperature is not None and _supports_temperature(model):
+        payload["temperature"] = temperature
+
     if stream:
-        return await global_httpx_client.post(url, json=payload, headers=headers)
+        stream_request = global_httpx_client.build_request(
+            "POST", url, json=payload, headers=headers
+        )
+        return await global_httpx_client.send(stream_request, stream=True)
     else:
         response = await global_httpx_client.post(url, json=payload, headers=headers)
         response.raise_for_status()
@@ -1524,7 +1553,7 @@ async def _stream_openrouter_response(response, model_name):
 async def _call_cli_proxy(
     messages: list[dict],
     model: str,
-    temperature: float = 0.7,
+    temperature: float | None = None,
     max_tokens: int = 4096,
     stream: bool = False,
 ):
@@ -1541,13 +1570,18 @@ async def _call_cli_proxy(
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": stream,
     }
 
+    if temperature is not None and _supports_temperature(model):
+        payload["temperature"] = temperature
+
     if stream:
-        return await global_httpx_client.post(url, json=payload, headers=headers)
+        stream_request = global_httpx_client.build_request(
+            "POST", url, json=payload, headers=headers
+        )
+        return await global_httpx_client.send(stream_request, stream=True)
     else:
         response = await global_httpx_client.post(url, json=payload, headers=headers)
         response.raise_for_status()
@@ -1605,7 +1639,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 sf_response = await _call_siliconflow(
                     messages_payload,
                     siliconflow_model,
-                    request.temperature or 0.7,
+                    request.temperature,
                     request.max_tokens or 4095,
                     stream=True,
                 )
@@ -1625,7 +1659,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 sf_data = await _call_siliconflow(
                     messages_payload,
                     siliconflow_model,
-                    request.temperature or 0.7,
+                    request.temperature,
                     request.max_tokens or 4095,
                     stream=False,
                 )
@@ -1658,7 +1692,7 @@ async def chat_completions(request: ChatCompletionRequest):
                     cp_response = await _call_cli_proxy(
                         messages_payload,
                         target_cp_model,
-                        request.temperature or 0.7,
+                        request.temperature,
                         request.max_tokens or 4096,
                         stream=True,
                     )
@@ -1689,7 +1723,7 @@ async def chat_completions(request: ChatCompletionRequest):
                     cp_data = await _call_cli_proxy(
                         messages_payload,
                         target_cp_model,
-                        request.temperature or 0.7,
+                        request.temperature,
                         request.max_tokens or 4096,
                         stream=False,
                     )
@@ -1723,7 +1757,7 @@ async def chat_completions(request: ChatCompletionRequest):
                     or_response = await _call_openrouter(
                         messages_payload,
                         openrouter_model,
-                        request.temperature or 0.7,
+                        request.temperature,
                         request.max_tokens or 4096,
                         stream=True,
                     )
@@ -1744,7 +1778,7 @@ async def chat_completions(request: ChatCompletionRequest):
                     or_data = await _call_openrouter(
                         messages_payload,
                         openrouter_model,
-                        request.temperature or 0.7,
+                        request.temperature,
                         request.max_tokens or 4096,
                         stream=False,
                     )
