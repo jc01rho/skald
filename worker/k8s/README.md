@@ -46,6 +46,7 @@ stringData:
     JIRA_USER: 'replace-when-jira-is-enabled'
     JIRA_PASSWORD: 'replace-when-jira-is-enabled'
     NOTION_TOKEN: 'replace-when-notion-is-enabled'
+    DEVCENTER_ACCESS_KEY: 'replace-when-devcenter-is-enabled'
 ```
 
 `WORKER_API_KEY` protects `/search`, `/similar-issues`, `/chat`, and the mutating `/sync` route through `X-API-Key`. Health and metrics remain public. Empty authentication is allowed only outside production for local development.
@@ -71,6 +72,13 @@ data:
     RELEASE_ENABLED: 'false'
     USERDATA_ENABLED: 'false'
     NOTION_ENABLED: 'false'
+    DEVCENTER_ENABLED: 'false'
+    DEVCENTER_BASE_URL: ''
+    DEVCENTER_WEB_URL: ''
+    DEVCENTER_PRODUCT_CODES: 'ENTERPRISE'
+    DEVCENTER_SYNC_CRON_HOUR: '2'
+    DEVCENTER_SYNC_CRON_MINUTE: '0'
+    DEVCENTER_SYNC_DELAY_SECONDS: '0.2'
     DOCS_RECONCILIATION_INTERVAL_HOURS: '24'
     DOCS_RECONCILIATION_GRACE_HOURS: '48'
     SPEC_RECONCILIATION_INTERVAL_SECONDS: '86400'
@@ -80,7 +88,9 @@ data:
     SPEC_BACKFILL_MAX_DOCUMENTS: '5000'
 ```
 
-Keep URLs, schedules, limits, identifiers, feature toggles, and `SPMS_AUTH_REQUIRED` in the ConfigMap. Keep `SPMS_API_KEY`, API keys, tokens, passwords, and other credentials in an ignored Secret manifest. Never add `SPMS_API_KEY` to a tracked ConfigMap.
+Keep URLs, schedules, limits, identifiers, feature toggles, and `SPMS_AUTH_REQUIRED` in the ConfigMap. Keep `SPMS_API_KEY`, `DEVCENTER_ACCESS_KEY`, API keys, tokens, passwords, and other credentials in an ignored Secret manifest. Never add `SPMS_API_KEY` or `DEVCENTER_ACCESS_KEY` to a tracked ConfigMap.
+
+The devcenter board collector runs only when all four settings are set: `DEVCENTER_ENABLED=true`, `DEVCENTER_BASE_URL`, `DEVCENTER_WEB_URL`, and the Secret-backed `DEVCENTER_ACCESS_KEY`. Both URLs are empty in the tracked fallback, so collection stays disabled there; `DEVCENTER_ACCESS_KEY` is sent as `Authorization: Bearer <key>` and must stay in the ignored Secret. `DEVCENTER_PRODUCT_CODES` restricts collection to the listed product codes (`ENTERPRISE` by default), and only `ENTERPRISE` is mapped to a Skald `product_id`; a run refuses to start when a listed code has no mapping. `DEVCENTER_SYNC_DELAY_SECONDS` is the pause between posts that keeps a run under the Skald API rate limit.
 
 ### 4. Build and push the Docker image
 
@@ -183,6 +193,14 @@ annotations:
 | `DOCS_SYNC_DAYS`                         | Docs lookback window in days                                                   | `7`                                                                 |
 | `RELEASE_ENABLED`                        | Enable SPMS release collector                                                   | `false` in tracked production fallback                              |
 | `USERDATA_ENABLED`                       | Enable SPMS userdata collector                                                  | `false` in tracked production fallback                              |
+| `DEVCENTER_ENABLED`                      | Enable devcenter board collection; needs both URLs and `DEVCENTER_ACCESS_KEY`   | `false` in tracked production fallback                              |
+| `DEVCENTER_BASE_URL`                     | Non-secret backend API base URL; required for any devcenter run                 | empty in tracked production fallback                                |
+| `DEVCENTER_WEB_URL`                      | Non-secret web base URL for post links; required for any devcenter run          | empty in tracked production fallback                                |
+| `DEVCENTER_ACCESS_KEY`                   | Secret Bearer credential; required for any devcenter run                        | required from `skald-worker-secrets`                                |
+| `DEVCENTER_PRODUCT_CODES`                | Product codes to collect; only `ENTERPRISE` maps to a Skald `product_id`        | `ENTERPRISE`                                                        |
+| `DEVCENTER_SYNC_CRON_HOUR`               | Daily devcenter sync hour (all four devcenter settings required)                | `2`                                                                 |
+| `DEVCENTER_SYNC_CRON_MINUTE`             | Daily devcenter sync minute (all four devcenter settings required)              | `0`                                                                 |
+| `DEVCENTER_SYNC_DELAY_SECONDS`           | Pause between posts that keeps a run under the Skald API rate limit             | `0.2`                                                               |
 | `DOCS_RECONCILIATION_INTERVAL_HOURS`     | Relative scheduler cadence; restart resets the next interval                    | `24`                                                                |
 | `DOCS_RECONCILIATION_GRACE_HOURS`        | Accepted compatibility setting for existing deployments                         | `48`                                                                |
 | `SPEC_RECONCILIATION_INTERVAL_SECONDS`   | Minimum clean-observation spacing for all authoritative runs                    | `86400`                                                             |

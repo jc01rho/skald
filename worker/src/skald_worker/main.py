@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         notion_enabled=settings.notion_enabled,
         release_enabled=settings.release_enabled,
         userdata_enabled=settings.userdata_enabled,
+        devcenter_enabled=settings.devcenter_enabled,
     )
 
     # Initialize metrics

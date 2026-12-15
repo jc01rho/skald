@@ -22,6 +22,7 @@ from skald_worker.api.schemas import (
 )
 from skald_worker.circuit_breaker import CircuitBreakerError, get_all_circuit_breakers
 from skald_worker.clients.skald import get_skald_client
+from skald_worker.collectors.devcenter_collector import get_devcenter_collector
 from skald_worker.collectors.docs_collector import get_docs_collector
 from skald_worker.collectors.jira_collector import get_jira_collector
 from skald_worker.collectors.notion_collector import get_notion_collector
@@ -75,6 +76,7 @@ async def health_check() -> HealthResponse:
             "notion": settings.notion_enabled and bool(settings.notion_token) and bool(settings.notion_root_page_id),
             "release": settings.release_enabled and bool(settings.spms_base_url),
             "userdata": settings.userdata_enabled and bool(settings.spms_base_url),
+            "devcenter": settings.devcenter_configured,
         },
         scheduler=get_scheduler_status(),
         circuit_breakers=circuit_breakers,
@@ -243,7 +245,8 @@ async def trigger_sync(
 ) -> SyncResponse:
     """Manually trigger a sync operation.
 
-    Supports syncing Jira issues, technical docs, or Notion pages on demand.
+    Supports syncing Jira issues, technical docs, Notion pages, release notes, user data or devcenter board
+    posts on demand.
     """
     start_time = time.perf_counter()
     sync_state_manager = get_sync_state_manager()
@@ -458,10 +461,47 @@ async def trigger_sync(
             )
             return response
 
+        elif request.source == "devcenter":
+            if not settings.devcenter_configured:
+                sync_jobs_total.labels(source="devcenter", status="error").inc()
+                raise integration_not_configured("Devcenter")
+
+            sync_state_manager.record_sync_start("devcenter")
+            collector = get_devcenter_collector()
+            result = await collector.sync_all()
+            processed = result["processed"]
+            failed = result["failed"]
+            response = SyncResponse(
+                source="devcenter",
+                status="completed" if failed == 0 else "failed",
+                processed=processed,
+                failed=failed,
+                message=f"Synced {processed} devcenter posts",
+            )
+            sync_job_duration_seconds.labels(source="devcenter").observe(time.perf_counter() - start_time)
+            sync_items_processed_total.labels(source="devcenter", status="success").inc(processed)
+            sync_items_processed_total.labels(source="devcenter", status="failed").inc(failed)
+            if failed > 0:
+                sync_jobs_total.labels(source="devcenter", status="error").inc()
+                sync_state_manager.record_sync_failure(
+                    "devcenter",
+                    f"Incremental sync completed with {failed} failed posts",
+                )
+                return JSONResponse(status_code=502, content=response.model_dump(mode="json"))
+            sync_jobs_total.labels(source="devcenter", status="success").inc()
+            sync_state_manager.record_sync_success(
+                "devcenter",
+                items_processed=processed,
+                items_failed=0,
+            )
+            return response
+
         else:
             from skald_worker.errors import bad_request
 
-            raise bad_request(f"Unknown source: {request.source}. Valid sources: jira, docs, notion, release, userdata")
+            raise bad_request(
+                f"Unknown source: {request.source}. Valid sources: jira, docs, notion, release, userdata, devcenter"
+            )
 
     except HTTPException:
         raise

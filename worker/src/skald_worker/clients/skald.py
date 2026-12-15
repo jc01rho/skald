@@ -51,6 +51,43 @@ def _legacy_reference_id_from_source(source: str | None, metadata: dict[str, Any
     return f"{source}-{spms_id}"
 
 
+SEARCH_METADATA_KEYS = ("source_url", "product_id")
+SEARCH_METADATA_EXEMPT_SOURCES = frozenset(
+    {
+        "worker",
+        "jira",
+        "notion",
+        "release",
+        "userdata",
+        "function",
+        "functions",
+        "tech",
+        "techs",
+        "information",
+        "troubleshoot",
+        "troubleshoots",
+        "screens",
+    }
+)
+
+
+def missing_search_metadata(source: str | None, metadata: dict[str, Any] | None) -> list[str]:
+    """Return the search metadata keys a memo of a new source lacks.
+
+    product_id feeds the product filter of the legacy Discord bot and source_url becomes the reference
+    link of the chat API; the sources listed as exempt predate this rule.
+    """
+    if source in SEARCH_METADATA_EXEMPT_SOURCES:
+        return []
+    values = metadata or {}
+    missing: list[str] = []
+    for key in SEARCH_METADATA_KEYS:
+        value = values.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            missing.append(key)
+    return missing
+
+
 def canonical_json(value: Any) -> str:
     """Serialize JSON-compatible data deterministically for hashing and transport."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -425,6 +462,15 @@ class SkaldClient:
         Returns:
             Memo data (created or updated)
         """
+        missing = missing_search_metadata(source, metadata)
+        if missing:
+            logger.warning(
+                "Memo is missing search metadata",
+                source=source,
+                reference_id=reference_id,
+                missing=missing,
+            )
+
         lookup_reference_id = reference_id
         existing = await self.get_memo(reference_id)
         if not existing:
