@@ -121,8 +121,12 @@ export const headingPathAt = (document: string, position: number): string =>
  * @param chunkTexts - chunk bodies in document order.
  * @param startOffset - offset in `document` where the search for the first chunk begins.
  */
-export const headingPathsForChunks = (document: string, chunkTexts: string[], startOffset = 0): string[] => {
-    const headings = extractHeadings(document)
+export const headingPathsForChunksWithHeadings = (
+    document: string,
+    headings: HeadingEntry[],
+    chunkTexts: string[],
+    startOffset = 0
+): string[] => {
     const paths: string[] = []
     let cursor = startOffset
     let nextHeading = 0
@@ -146,3 +150,6 @@ export const headingPathsForChunks = (document: string, chunkTexts: string[], st
 
     return paths
 }
+
+export const headingPathsForChunks = (document: string, chunkTexts: string[], startOffset = 0): string[] =>
+    headingPathsForChunksWithHeadings(document, extractHeadings(document), chunkTexts, startOffset)

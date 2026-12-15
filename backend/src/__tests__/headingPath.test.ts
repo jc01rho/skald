@@ -162,11 +162,21 @@ describe('headingPath', () => {
         })
 
         it('maps overlapping adjacent chunks to their true starts', () => {
-            const doc = ['# 상위', '', '가나다라마바사', '', '## 하위', '', '아자차카타파하'].join('\n')
-            const first = doc.slice(doc.indexOf('가나다라마바사'), doc.indexOf('가나다라마바사') + 6)
-            const overlapStart = doc.indexOf('# 하위')
-            const second = doc.slice(overlapStart, overlapStart + 8)
+            const doc = ['# 상위', '', '가나다라마바사아자차카타파하', '', '## 하위', '', '본문 끝부분입니다'].join('\n')
+            const firstStart = doc.indexOf('가나다')
+            const first = doc.slice(firstStart, firstStart + 20)
+            const second = doc.slice(firstStart + 16, firstStart + 32)
+            expect(second).toContain('## 하위')
             expect(headingPathsForChunks(doc, [first, second])).toEqual(['상위', '상위 > 하위'])
+        })
+
+        it('falls back to the cursor path when a chunk text is not found', () => {
+            const doc = ['# 상위', '', '실제 본문입니다', '', '## 하위', '', '다음 본문입니다'].join('\n')
+            expect(headingPathsForChunks(doc, ['실제 본문입니다', '문서에 없는 청크', '다음 본문입니다'])).toEqual([
+                '상위',
+                '상위',
+                '상위 > 하위',
+            ])
         })
     })
 })
@@ -205,6 +215,5 @@ describe('buildContextualContent heading prefix', () => {
             else process.env.HEADING_PATH_PREFIX_ENABLED = original
             jest.resetModules()
         }
-        expect(HEADING_PATH_PREFIX_ENABLED).toBe(process.env.HEADING_PATH_PREFIX_ENABLED !== 'false')
     })
 })

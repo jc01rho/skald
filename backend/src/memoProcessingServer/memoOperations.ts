@@ -10,7 +10,7 @@ import { MemoTag } from '@/entities/MemoTag'
 import { MemoSummary } from '@/entities/MemoSummary'
 import { logger } from '@/lib/logger'
 import { processChunksWithContext } from '@/lib/chunkProcessor'
-import { headingPathsForChunks } from '@/lib/headingPath'
+import { extractHeadings, headingPathsForChunksWithHeadings } from '@/lib/headingPath'
 
 const MAX_TOKENS_FOR_LLM = 4096
 // Rough estimate: 1 token is approximately 4 characters (conservative)
@@ -209,6 +209,7 @@ export const createMemoChunks = async (
     const childSplitterInstance = initChildSplitter()
     const parentChunksText = await parentSplitterInstance.splitText(content)
     const useHeadingPath = !CONTEXTUAL_RETRIEVAL_ENABLED && HEADING_PATH_PREFIX_ENABLED
+    const documentHeadings = useHeadingPath ? extractHeadings(content) : []
     const allChildChunks: MemoChunk[] = []
     const allParentChunks: MemoParentChunk[] = []
     let globalChildIndex = 0
@@ -218,7 +219,7 @@ export const createMemoChunks = async (
         const parentChunk = _createParentChunk(em, memoUuid, projectId, parentText, parentIndex)
         allParentChunks.push(parentChunk)
         const childChunksText = await childSplitterInstance.splitText(parentText)
-        let embeddingContents: Array<string | undefined>
+        let embeddingContents: Array<string | undefined> = childChunksText.map(() => undefined)
 
         if (CONTEXTUAL_RETRIEVAL_ENABLED && title) {
             // Contextual Retrieval: generate LLM context for each chunk to enrich embeddings.
@@ -235,7 +236,7 @@ export const createMemoChunks = async (
         if (useHeadingPath) {
             const parentStart = content.indexOf(parentText, parentSearchFrom)
             const searchFrom = parentStart >= 0 ? parentStart : parentSearchFrom
-            childHeadingPaths = headingPathsForChunks(content, childChunksText, searchFrom)
+            childHeadingPaths = headingPathsForChunksWithHeadings(content, documentHeadings, childChunksText, searchFrom)
             if (parentStart >= 0) {
                 parentSearchFrom = parentStart + 1
             }
