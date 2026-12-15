@@ -387,6 +387,9 @@ data:
   
   # Internal Rerank URL (optional)
   INTERNAL_RERANK_URL: "${INTERNAL_RERANK_URL:-http://192.168.150.37:8889/v1/rerank}"
+  # Lazy reprocess stays off while contextual retrieval is off (code guard in lazyReprocessService.ts);
+  # keep both flags in sync if contextual retrieval is ever enabled.
+  LAZY_REPROCESS_ENABLED: "${LAZY_REPROCESS_ENABLED:-false}"
 EOF
 
     if kubectl apply -f "$configmap_file"; then
