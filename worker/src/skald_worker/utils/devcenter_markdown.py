@@ -1,0 +1,111 @@
+"""Markdown rendering for devcenter board posts and comments."""
+
+from typing import Any
+
+from skald_worker.utils.devcenter_text import format_timestamp, normalize_mentions
+
+UNKNOWN_WRITER = "알 수 없음"
+EMPTY_COMMENT = "(내용 없음)"
+EMPTY_BODY = "(본문 없음)"
+EMPTY_TITLE = "(제목 없음)"
+DEFAULT_POST_TYPE = "OTHER"
+NO_GROUPS = "없음"
+
+
+def render_comment(index: int, comment: dict[str, Any]) -> str:
+    """Render ``### {index}. {writer} · {created}`` and the text; ``(수정 ...)`` marks a later edit."""
+    writer = comment.get("writer") or {}
+    writer_name = str(writer.get("name") or "").strip() or UNKNOWN_WRITER
+    created = format_timestamp(comment.get("createdTime"))
+    updated = format_timestamp(comment.get("updatedTime"))
+    edited = f" (수정 {updated})" if updated and updated != created else ""
+    contents = normalize_mentions(comment.get("contents")).strip() or EMPTY_COMMENT
+    return f"### {index}. {writer_name} · {created}{edited}\n\n{contents}"
+
+
+def render_post_markdown(
+    source: str,
+    post: dict[str, Any],
+    comments: list[dict[str, Any]],
+    source_url: str = "",
+) -> str:
+    """Render the memo body for one board post with its comments in API order.
+
+    The 출처 and 원문 lines keep the provenance and the link inside the text, because MCP search
+    candidates show memo text but not memo metadata. Layout::
+
+        # [{TYPE}] {title}
+
+        > 출처: devcenter {SOURCE} 게시판
+        > 원문: {source_url}
+        > 프로젝트: {projectName}({projectId})
+        > 스토리: {storyName}({storyId})
+        > 이슈키: {issueKey}
+        > 게시글: {id}
+        > 작성자: {writer name}
+        > 작성: {created} / 최종수정: {updated}
+        > 상태: {해결됨|미해결} / 댓글 {len(comments)} / 담당 그룹: {group names joined by ", "}
+
+        ## 본문
+
+        {contents}
+
+        ## 댓글 {len(comments)}개
+
+        {render_comment(1, ...)}
+
+        ---
+
+        {render_comment(2, ...)}
+
+    The 원문, 프로젝트, 스토리 and 이슈키 lines are left out when their value is missing, the 스토리 line also
+    for a PROJECT post, and the 댓글 section for a post without comments. The output must stay
+    deterministic: the memo content hash decides whether an existing memo is updated.
+    """
+    source = source.strip().upper()
+    post_type = str(post.get("type") or "").strip().upper() or DEFAULT_POST_TYPE
+    title = str(post.get("title") or "").strip() or EMPTY_TITLE
+    writer = post.get("writer") or {}
+    writer_name = str(writer.get("name") or "").strip() or UNKNOWN_WRITER
+    created = format_timestamp(post.get("createdTime"))
+    updated = format_timestamp(post.get("updatedTime")) or created
+    groups: list[str] = []
+    for group in post.get("techGroups") or []:
+        name = str((group or {}).get("name") or "").strip()
+        if name:
+            groups.append(name)
+    groups_text = ", ".join(groups) or NO_GROUPS
+    resolved = "해결됨" if post.get("resolved") else "미해결"
+    contents = normalize_mentions(post.get("contents")).strip() or EMPTY_BODY
+
+    header = [f"> 출처: devcenter {source} 게시판"]
+    if source_url.strip():
+        header.append(f"> 원문: {source_url.strip()}")
+    for label, name, ident in (
+        ("프로젝트", post.get("projectName"), post.get("projectId")),
+        ("스토리", post.get("storyName"), post.get("storyId")),
+    ):
+        if label == "스토리" and source != "STORY":
+            continue
+        name_text = str(name or "").strip()
+        id_text = "" if ident is None else str(ident).strip()
+        rendered = f"{name_text}({id_text})" if name_text and id_text else name_text or id_text
+        if rendered:
+            header.append(f"> {label}: {rendered}")
+    issue_key = str(post.get("issueKey") or "").strip()
+    if issue_key:
+        header.append(f"> 이슈키: {issue_key}")
+    header.append(f"> 게시글: {post.get('id')}")
+    header.append(f"> 작성자: {writer_name}")
+    header.append(f"> 작성: {created} / 최종수정: {updated}")
+    header.append(f"> 상태: {resolved} / 댓글 {len(comments)} / 담당 그룹: {groups_text}")
+
+    blocks = [
+        f"# [{post_type}] {title}",
+        "\n".join(header),
+        f"## 본문\n\n{contents}",
+    ]
+    if comments:
+        rendered_comments = "\n\n---\n\n".join(render_comment(index, item) for index, item in enumerate(comments, 1))
+        blocks.append(f"## 댓글 {len(comments)}개\n\n{rendered_comments}")
+    return "\n\n".join(blocks) + "\n"

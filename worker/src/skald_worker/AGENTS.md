@@ -18,7 +18,7 @@ skald_worker/
 ├── metrics.py       # Prometheus metrics
 ├── api/clients/middleware/ # HTTP routes, backend client, auth middleware
 ├── circuit_breaker.py, retry.py, errors.py # fault tolerance and shared errors
-├── collectors/      # Jira/docs/Notion/release/userdata collectors
+├── collectors/      # Jira/docs/Notion/release/userdata/devcenter collectors
 └── utils/           # Notion block rendering and shared helpers
 ```
 

@@ -44,6 +44,18 @@ data:
     NOTION_MAX_PAGES: '500'
     NOTION_RATE_LIMIT_RPS: '2.5'
 
+    # Devcenter board collection runs only when DEVCENTER_ENABLED, DEVCENTER_BASE_URL, DEVCENTER_WEB_URL (here)
+    # and the Secret-backed DEVCENTER_ACCESS_KEY are all set. It stays disabled in this tracked fallback.
+    DEVCENTER_ENABLED: 'false'
+    DEVCENTER_BASE_URL: ''
+    DEVCENTER_WEB_URL: ''
+    # Only ENTERPRISE is mapped to a Skald product_id.
+    DEVCENTER_PRODUCT_CODES: 'ENTERPRISE'
+    DEVCENTER_SYNC_CRON_HOUR: '2'
+    DEVCENTER_SYNC_CRON_MINUTE: '0'
+    # Pause between posts that keeps a run under the Skald API rate limit.
+    DEVCENTER_SYNC_DELAY_SECONDS: '0.2'
+
     # Relative scheduler cadence; reconciliation stays disabled with docs/SPMS above.
     DOCS_RECONCILIATION_INTERVAL_HOURS: '24'
     # Retained for existing deployment compatibility.

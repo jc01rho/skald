@@ -9,6 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from skald_worker.clients.skald import get_skald_client
+from skald_worker.collectors.devcenter_collector import get_devcenter_collector
 from skald_worker.collectors.docs_collector import get_docs_collector
 from skald_worker.collectors.jira_collector import get_jira_collector
 from skald_worker.collectors.notion_collector import get_notion_collector
@@ -169,6 +170,24 @@ async def notion_sync_job() -> None:
     except Exception as e:
         _record_scheduled_failure("notion")
         logger.error("Scheduled Notion sync failed", error=str(e))
+        raise
+
+
+async def devcenter_sync_job() -> None:
+    """Scheduled job to sync devcenter board posts."""
+    logger.info("Starting scheduled devcenter sync")
+    started_at = datetime.now(UTC)
+    try:
+        result = await get_devcenter_collector().sync_all()
+        processed, failed = _require_clean_result("devcenter", result)
+        _last_runs["devcenter"] = datetime.now(UTC)
+        sync_jobs_total.labels(source="devcenter", status="success").inc()
+        sync_job_duration_seconds.labels(source="devcenter").observe((datetime.now(UTC) - started_at).total_seconds())
+        logger.info("Scheduled devcenter sync completed", processed=processed, failed=failed)
+    except Exception as e:
+        _record_scheduled_failure("devcenter")
+        _record_durable_failure("devcenter", e)
+        logger.error("Scheduled devcenter sync failed", error=str(e))
         raise
 
 
@@ -367,6 +386,23 @@ def start_scheduler() -> AsyncIOScheduler:
             "Scheduled notion sync job",
             cron_hour=settings.notion_sync_cron_hour,
             cron_minute=settings.notion_sync_cron_minute,
+        )
+
+    if settings.devcenter_configured:
+        _scheduler.add_job(
+            devcenter_sync_job,
+            trigger=CronTrigger(
+                hour=settings.devcenter_sync_cron_hour,
+                minute=settings.devcenter_sync_cron_minute,
+            ),
+            id="devcenter_sync",
+            name="Devcenter Board Sync",
+            replace_existing=True,
+        )
+        logger.info(
+            "Scheduled devcenter sync job",
+            cron_hour=settings.devcenter_sync_cron_hour,
+            cron_minute=settings.devcenter_sync_cron_minute,
         )
 
     _scheduler.start()

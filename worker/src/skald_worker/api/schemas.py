@@ -90,7 +90,10 @@ class ChatResponse(BaseModel):
 class SyncRequest(BaseModel):
     """Manual sync trigger request."""
 
-    source: str = Field(..., description="Source to sync: 'jira', 'docs', or 'notion'")
+    source: str = Field(
+        ...,
+        description="Source to sync: 'jira', 'docs', 'notion', 'release', 'userdata', or 'devcenter'",
+    )
     mode: Literal["incremental", "full_backfill", "authoritative"] = Field(
         default="incremental",
         description="Docs sync mode; non-doc sources only support incremental",

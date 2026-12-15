@@ -48,7 +48,7 @@ skald/
 | Async memo processing | `backend/src/memoProcessingServer/` | memo agents + queue consumers |
 | Backend entities | `backend/src/entities/` | MikroORM models and pgvector-backed data |
 | Backend infra utilities | `backend/src/lib/` | logger, DB/Redis, retrieval utilities, queue clients |
-| Worker collectors | `worker/src/skald_worker/collectors/` | Jira/docs/Notion/release/userdata ingest |
+| Worker collectors | `worker/src/skald_worker/collectors/` | Jira/docs/Notion/release/userdata/devcenter ingest |
 | Worker runtime config | `worker/src/skald_worker/config.py` | pydantic-settings env source |
 | Embedding/rerank API | `embedding-service/main.py` | single-file FastAPI service hotspot |
 | Discord mention flow | `discord-bot/src/handlers/mentionHandler.ts` | query → Skald stream → Discord edit flow |
