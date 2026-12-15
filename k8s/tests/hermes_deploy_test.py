@@ -533,7 +533,9 @@ def test_operator_identity_preflight_checks_required_and_prohibited_permissions(
     assert len(permission_calls) == len(state.PROHIBITED_PERMISSIONS) + len(state.OPERATOR_PERMISSIONS) + 1
     assert any("leases.coordination.k8s.io/skald-discord-deploy-operation" in call for call in permission_calls)
     assert any(any("hermes-gateway" in part for part in call) for call in permission_calls)
-    assert any(any("discord-bot" in part for part in call) and "patch" not in call and "watch" not in call for call in permission_calls)
+    assert any(any("discord-bot" in part for part in call) for call in permission_calls)
+    assert not any(("patch" in call or "watch" in call) and any("discord-bot" in part for part in call) for call in permission_calls)
+    assert not any(any(part == "services" and target == "services" for part, target in zip(call, call[1:])) for call in permission_calls)
     assert not any("--subresource" in call for call in permission_calls)
     assert any("deletecollection" in call and "secrets" in call for call in permission_calls)
     assert any("delete" in call and any("skald-hermes-verified-fedcba9876543210" in part for part in call) for call in permission_calls)

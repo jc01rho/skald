@@ -345,7 +345,7 @@ def test_waiting_operator_reloads_owner_after_acquire_and_never_restores_stale_s
     monkeypatch.setattr(state, "apply_bytes", lambda payload: events.append(f"apply:{payload}"))
     monkeypatch.setattr(state, "wait_rollout", lambda name: events.append(f"rollout:{name}"))
     monkeypatch.setattr(state, "restore_snapshot", lambda ref: events.append(f"restore:{ref}"))
-    monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: {"spec": {"replicas": 0}})
+    monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: {"metadata": {"resourceVersion": "1"}, "spec": {"replicas": 0}})
 
     with pytest.raises(state.Exit) as caught:
         state.dispatch("upgrade")
@@ -357,6 +357,8 @@ def test_waiting_operator_reloads_owner_after_acquire_and_never_restores_stale_s
     assert events.index("owner-read:5") < events.index(f"restore:{fresh['hermes_verified_snapshot_ref']}")
     assert f"restore:{fresh['hermes_verified_snapshot_ref']}" in events
     assert all(stale["hermes_verified_snapshot_ref"] not in event for event in events)
+    assert events.index("apply:deployment") < events.index(f"restore:{fresh['hermes_verified_snapshot_ref']}")
+    assert events.index("rollout:hermes-gateway") < events.index("smoke:hermes")
 
 
 def test_post_boundary_final_read_failure_retains_lease(monkeypatch):
@@ -393,11 +395,15 @@ def test_post_boundary_restore_failure_retains_lease(monkeypatch):
     monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
     monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
     monkeypatch.setattr(state, "hermes_configmap_yaml", lambda: "config")
-    monkeypatch.setattr(state, "apply_bytes", lambda _: (_ for _ in ()).throw(state.Exit(65, "candidate failed")))
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
+    applied = []
+    monkeypatch.setattr(state, "apply_bytes", lambda payload: applied.append(payload) or (_ for _ in ()).throw(state.Exit(65, "candidate failed")))
+    monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: None)
     with pytest.raises(state.Exit) as caught:
         state.dispatch("upgrade")
     assert caught.value.code == 75
     assert releases == []
+    assert applied == ["config"]
 
 
 def test_acquisition_readback_ambiguity_freezes_mutations(monkeypatch):
@@ -744,6 +750,140 @@ def test_ordinary_dispatch_needs_no_legacy_deployment_or_snapshot(monkeypatch):
     monkeypatch.setattr(state, "get_json", get_json)
     monkeypatch.setattr(state, "ordinary_patch", lambda *_: pytest.fail("ordinary dispatch without a candidate must not patch"))
     assert state.dispatch("") == "hermes-noop"
+
+
+def test_load_owner_rejects_legacy_owner_and_unknown_keys(monkeypatch):
+    state = load_state()
+    record = owner()
+    monkeypatch.setattr(state, "validate_snapshot", lambda *args: (record, {}))
+
+    def load(candidate):
+        monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: {"data": {"owner.json": json.dumps(candidate)}})
+        return state.load_owner(required=True)
+
+    assert load(record)[1] == record
+    legacy_key = {**record, "legacy_snapshot_ref": "configmap://skald/skald-discord-legacy-0123456789abcdef"}
+    assert load(legacy_key)[1] == legacy_key
+    monkeypatch.setattr(state, "validate_snapshot", lambda *args: pytest.fail("legacy owner must be rejected"))
+    with pytest.raises(state.Exit) as caught_legacy:
+        load({**record, "active_owner": "legacy"})
+    assert caught_legacy.value.code == 65
+    with pytest.raises(state.Exit) as caught_key:
+        load({**record, "unexpected_key": "value"})
+    assert caught_key.value.code == 65
+
+
+def test_legacy_guard_rv_rejects_nonzero_replicas(monkeypatch):
+    state = load_state()
+    monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: {"metadata": {"resourceVersion": "7"}, "spec": {"replicas": 1}})
+    with pytest.raises(state.Exit) as caught:
+        state.legacy_guard_rv()
+    assert caught.value.code == 65
+    monkeypatch.setattr(state, "get_json", lambda *args, **kwargs: None)
+    assert state.legacy_guard_rv() is None
+
+
+def test_dispatch_bootstrap_rejects_existing_owner_before_lease(monkeypatch):
+    state = load_state()
+    leased = []
+    monkeypatch.setattr(state, "load_owner", lambda required=True: ({}, owner()))
+    monkeypatch.setattr(state, "acquire", lambda: leased.append("acquire"))
+    with pytest.raises(state.Exit) as caught:
+        state.dispatch("bootstrap")
+    assert caught.value.code == 65
+    assert leased == []
+
+
+def test_bootstrap_creates_record_and_snapshot(monkeypatch):
+    state = load_state()
+    events = []
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
+    stored = {}
+
+    def load_owner(required=True):
+        if not required and "record" not in stored:
+            return None
+        return ({}, stored["record"])
+
+    monkeypatch.setattr(state, "load_owner", load_owner)
+    monkeypatch.setattr(state, "render_hermes", lambda: "deployment")
+    monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
+    monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
+    monkeypatch.setattr(state, "apply_bytes", lambda payload: events.append(f"apply:{payload}"))
+    monkeypatch.setattr(state, "wait_rollout", lambda name: events.append(f"rollout:{name}"))
+    monkeypatch.setattr(state, "smoke_evidence", lambda: {"profile": "hermes-functional-spec", "correlation_id": "id", "completed_at": "now"})
+    monkeypatch.setattr(state, "create_hermes_snapshot", lambda _: "configmap://skald/skald-hermes-verified-0000000000000000")
+    created = []
+
+    def create_exact(obj):
+        created.append(obj)
+        stored["record"] = json.loads(obj["data"][state.OWNER_KEY])
+        return obj
+
+    monkeypatch.setattr(state, "create_exact", create_exact)
+    state.bootstrap()
+    assert events == ["apply:config", "apply:deployment", "rollout:hermes-gateway"]
+    written = json.loads(created[0]["data"][state.OWNER_KEY])
+    assert written["active_owner"] == "hermes"
+    assert written["generation"] == 1
+    assert written["verified_by"] == "bootstrap"
+    assert "legacy_snapshot_ref" not in written
+
+
+def test_ordinary_candidate_rollout_with_guard_absent(monkeypatch):
+    state = load_state()
+    state.AUTHORIZATION_LANE = state.AuthorizationLane.ORDINARY
+    prior_image = "ghcr.io/jc01rho/hermes-gateway@sha256:" + "a" * 64
+    candidate_image = "ghcr.io/jc01rho/hermes-gateway@sha256:" + "b" * 64
+    manifest = yaml.safe_load(
+        (ROOT / "k8s" / "hermes-gateway-deployment.yaml").read_text().replace(
+            "HERMES_IMAGE", prior_image
+        )
+    )
+    manifest["metadata"]["resourceVersion"] = "1"
+    manifest["metadata"]["generation"] = 1
+    manifest["status"] = {
+        "observedGeneration": 1, "updatedReplicas": 1,
+        "readyReplicas": 1, "availableReplicas": 1,
+    }
+    snapshot_ref, snapshot_obj = hermes_snapshot(state)
+    owner_obj = {
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "skald-discord-owner-state", "namespace": "skald"},
+        "data": {"owner.json": json.dumps(owner(), sort_keys=True, separators=(",", ":"))},
+    }
+    owner_obj["data"]["owner.json"] = json.dumps(
+        {**owner(), "hermes_verified_snapshot_ref": snapshot_ref},
+        sort_keys=True, separators=(",", ":"),
+    )
+    live = {"current": manifest}
+    patched = []
+
+    def get_json(kind, name, **kwargs):
+        if kind == "lease":
+            return {"metadata": {}, "spec": {"holderIdentity": ""}}
+        if kind == "configmap" and name == "skald-discord-owner-state":
+            return owner_obj
+        if kind == "configmap" and name == snapshot_ref.rsplit("/", 1)[1]:
+            return snapshot_obj
+        if kind == "configmap" and name == "hermes-gateway-config":
+            return {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "hermes-gateway-config", "namespace": "skald"}, "data": {"config.yaml": "x"}}
+        if kind == "deployment" and name == "hermes-gateway":
+            return live["current"]
+        if kind == "deployment" and name == "discord-bot":
+            return None
+        raise KeyError(f"unexpected read {kind}/{name}")
+
+    def ordinary_patch(payload):
+        patched.append(payload)
+        operation = payload[-1]
+        if operation["op"] == "replace":
+            live["current"] = {**live["current"], "spec": {**live["current"]["spec"], "template": {**live["current"]["spec"]["template"], "spec": {**live["current"]["spec"]["template"]["spec"], "containers": [{**container, "image": operation["value"]} if container["name"] == "hermes-gateway" else container for container in live["current"]["spec"]["template"]["spec"]["containers"]]}}}}
+
+    monkeypatch.setattr(state, "get_json", get_json)
+    monkeypatch.setattr(state, "ordinary_patch", ordinary_patch)
+    assert state.ordinary_dispatch({"subject": candidate_image}) == "hermes-reconciled"
+    assert [payload[-1]["value"] for payload in patched] == [candidate_image]
 
 
 def test_exact_three_operation_single_image_patch_contract():

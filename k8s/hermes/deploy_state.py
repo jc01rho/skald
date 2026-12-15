@@ -83,7 +83,7 @@ AUTHORIZATION_LANE = AuthorizationLane.UNSET
 OPERATOR_PERMISSIONS = (
     ("get", "leases.coordination.k8s.io", LEASE),
     ("update", "leases.coordination.k8s.io", LEASE),
-    ("get", "deployments.apps", "discord-bot"),
+    ("get", "deployments.apps", LEGACY_GUARD_DEPLOYMENT),
     ("get", "deployments.apps", HERMES_DEPLOYMENT),
     ("patch", "deployments.apps", HERMES_DEPLOYMENT),
     ("watch", "deployments.apps", HERMES_DEPLOYMENT),
@@ -93,7 +93,6 @@ OPERATOR_PERMISSIONS = (
     ("update", "configmaps", OWNER_CONFIGMAP),
     ("patch", "configmaps", "hermes-gateway-config"),
     ("get", "secrets", "hermes-gateway-secrets"),
-    ("create", "services", None),
 )
 SNAPSHOT_PRUNER_PERMISSIONS = (
     ("get", "leases.coordination.k8s.io", LEASE),
@@ -993,8 +992,8 @@ def upgrade(owner_obj: dict[str, Any], record: dict[str, Any]) -> None:
     config_yaml = hermes_preflight(rendered)
     rendered = bind_hermes_config_checksum(rendered, config_yaml)
     try:
-        mark_destructive_boundary()
         legacy_guard_rv()
+        mark_destructive_boundary()
         apply_bytes(config_yaml); apply_bytes(rendered); wait_rollout(HERMES_DEPLOYMENT)
         result = smoke_evidence(); snapshot = create_hermes_snapshot(rendered)
         publish_owner(owner_obj, record, snapshot, result, "upgrade")
@@ -1025,7 +1024,10 @@ def bootstrap() -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     owner = {"schema_version":1,"namespace":NAMESPACE,"active_owner":"hermes","generation":1,"hermes_verified_snapshot_ref":snapshot,"verified_at":now,"verified_by":"bootstrap","smoke":result}
     manifest = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":OWNER_CONFIGMAP,"namespace":NAMESPACE},"data":{OWNER_KEY:canonical(owner)}}
-    create_exact(manifest)
+    try:
+        create_exact(manifest)
+    except Conflict:
+        recovery_required("bootstrap owner record was claimed concurrently")
     loaded = load_owner(required=True)
     if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
 
@@ -1419,6 +1421,8 @@ def dispatch(mode: str, preverified_file: str = "", preverified_sha256: str = ""
         return ordinary_dispatch(load_preverified_candidate(preverified_file, preverified_sha256))
 
     preflight_owner = load_owner(required=mode != "bootstrap")
+    if mode == "bootstrap" and preflight_owner is not None:
+        raise Exit(65, "bootstrap requires no existing durable Discord owner record")
     hermes_configmap_yaml()
     acquire()
     assert_lease()
