@@ -10,6 +10,7 @@ import { MemoTag } from '@/entities/MemoTag'
 import { MemoSummary } from '@/entities/MemoSummary'
 import { logger } from '@/lib/logger'
 import { processChunksWithContext } from '@/lib/chunkProcessor'
+import { headingPathsForChunks } from '@/lib/headingPath'
 
 const MAX_TOKENS_FOR_LLM = 4096
 // Rough estimate: 1 token is approximately 4 characters (conservative)
@@ -21,6 +22,8 @@ const SHORT_DOCUMENT_THRESHOLD = 1000 // chars
 // Contextual Retrieval: use LLM to generate per-chunk context descriptions for richer embeddings
 // Enable via env var (expensive: 1 LLM call per chunk)
 export const CONTEXTUAL_RETRIEVAL_ENABLED = process.env.CONTEXTUAL_RETRIEVAL_ENABLED === 'true'
+
+export const HEADING_PATH_PREFIX_ENABLED = process.env.HEADING_PATH_PREFIX_ENABLED !== 'false'
 
 // Parent-child chunking configuration
 const PARENT_CHUNK_SIZE = 2048 // Larger chunks for LLM context
@@ -82,13 +85,22 @@ const initChildSplitter = (): RecursiveCharacterTextSplitter => {
  * The contextual content is used for generating embeddings, while the
  * original chunk content is stored for display in search results.
  */
-export const buildContextualContent = (chunkContent: string, title: string | null): string => {
-    if (!title || title.trim() === '') {
+export const buildContextualContent = (
+    chunkContent: string,
+    title: string | null,
+    headingPath?: string
+): string => {
+    const prefix: string[] = []
+    if (title && title.trim() !== '') {
+        prefix.push(`[제목: ${title.trim()}]`)
+    }
+    if (headingPath && headingPath.trim() !== '') {
+        prefix.push(headingPath.trim())
+    }
+    if (prefix.length === 0) {
         return chunkContent
     }
-
-    // Format: [제목: {title}]\n---\n{chunk}
-    return `[제목: ${title.trim()}]\n---\n${chunkContent}`
+    return `${prefix.join(' > ')} ---\n${chunkContent}`
 }
 
 /**
@@ -103,10 +115,10 @@ const _createChildChunk = async (
     chunkIndex: number,
     parentChunk: MemoParentChunk,
     title: string | null = null,
-    embeddingContent?: string // Optional override: used by Contextual Retrieval
+    embeddingContent?: string,
+    headingPath?: string
 ): Promise<MemoChunk> => {
-    // Use provided embedding content (contextual) or fall back to title-prefix approach
-    const contentForEmbedding = embeddingContent || buildContextualContent(chunkContent, title)
+    const contentForEmbedding = embeddingContent || buildContextualContent(chunkContent, title, headingPath)
     const vectorEmbedding = await EmbeddingService.generateEmbedding(contentForEmbedding, 'storage')
     return em.create(MemoChunk, {
         uuid: randomUUID(),
@@ -213,10 +225,11 @@ export const createMemoChunks = async (
                 title
             )
             embeddingContents = contextualChunks.map((c) => c.content)
-        } else {
-            // Default: use title-prefix approach (fast, no LLM call per chunk)
-            embeddingContents = childChunksText.map(() => undefined)
         }
+        const childHeadingPaths =
+            !CONTEXTUAL_RETRIEVAL_ENABLED && HEADING_PATH_PREFIX_ENABLED
+                ? headingPathsForChunks(content, childChunksText)
+                : childChunksText.map(() => undefined)
         // Create child chunks with embeddings, linked to parent
         const childPromises = childChunksText.map((childText, localChildIndex) =>
             _createChildChunk(
@@ -227,7 +240,8 @@ export const createMemoChunks = async (
                 globalChildIndex + localChildIndex,
                 parentChunk,
                 title,
-                embeddingContents[localChildIndex]
+                embeddingContents[localChildIndex],
+                childHeadingPaths[localChildIndex]
             )
         )
         const childChunks = await Promise.all(childPromises)
