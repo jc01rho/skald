@@ -14,7 +14,7 @@ DevCenter 보고에 적절한 task를 찾지 못했을 경우, PROJECT-147의 �
 
 배포 순서: `commit` → `push` → GitHub Actions build 확인 → `k8s/deploy.sh -y`.
 
-Skald는 프로덕션 RAG 플랫폼입니다. 루트는 React/Vite 프론트엔드이고, `backend/`(TS API), `worker/`(Python 수집기), `embedding-service/`(Python 임베딩/리랭크), `discord-bot/`(Discord 통합), `k8s/`(배포)로 분리된 **inverted monorepo** 구조입니다.
+Skald는 프로덕션 RAG 플랫폼입니다. 루트는 React/Vite 프론트엔드이고, `backend/`(TS API), `worker/`(Python 수집기), `embedding-service/`(Python 임베딩/리랭크), `hermes-runtime/`(Hermes Discord gateway 이미지), `k8s/`(배포)로 분리된 **inverted monorepo** 구조입니다.
 
 ## STRUCTURE
 
@@ -24,7 +24,7 @@ skald/
 ├── frontend/src/           # React app source; root package.json owns frontend commands
 ├── worker/                 # FastAPI collector worker + worker k8s source manifests
 ├── embedding-service/      # FastAPI embeddings/reranking/chat proxy microservice
-├── discord-bot/            # Discord mention integration runtime
+├── hermes-runtime/         # Hermes Discord gateway image (Dockerfile, patches, tools)
 ├── k8s/                    # Kubernetes manifests + deploy.sh orchestration
 ├── api-refernces/          # API lookup docs only; not production source
 ├── rag-reference/          # external/research reference material; do not copy blindly
@@ -51,7 +51,7 @@ skald/
 | Worker collectors | `worker/src/skald_worker/collectors/` | Jira/docs/Notion/release/userdata/devcenter ingest |
 | Worker runtime config | `worker/src/skald_worker/config.py` | pydantic-settings env source |
 | Embedding/rerank API | `embedding-service/main.py` | single-file FastAPI service hotspot |
-| Discord mention flow | `discord-bot/src/handlers/mentionHandler.ts` | query → Skald stream → Discord edit flow |
+| Discord gateway (Hermes) | `hermes-runtime/`, `k8s/hermes-gateway-*.yaml`, `k8s/hermes/` | image build, manifests, deploy state machine |
 | Deployment | `k8s/deploy.sh`, `k8s/*.yaml` | staged apply, rollout/readiness checks |
 | Worker deploy config | `worker/k8s/*.yaml`, `k8s/worker-*.yaml` | config/secret source lives under `worker/k8s/` |
 
@@ -69,11 +69,10 @@ skald/
 | `api` | axios client | `frontend/src/lib/api.ts` | CSRF/인증/스트리밍 포함 단일 API 경로 |
 | `chatStore` / `publicChatStore` | Zustand stores | `frontend/src/stores/` | chat SSE state and preview promotion |
 | `app` | FastAPI app | `worker/src/skald_worker/main.py` | collector worker service entry point |
-| `DiscordStreamEditor` | class | `discord-bot/src/discord/DiscordStreamEditor.ts` | throttled Discord streaming edits |
 
 ## CONVENTIONS (DEVIATIONS ONLY)
 
-- **Inverted monorepo**: root `package.json` is the frontend package; backend/discord-bot/worker/embedding-service have separate manifests.
+- **Inverted monorepo**: root `package.json` is the frontend package; backend/worker/embedding-service have separate manifests.
 - **Backend modes**: `backend/src/index.ts` accepts `--mode=express-server`, `--mode=memo-processing-server`, `--mode=wiki-processing-server`.
 - **LLM endpoint policy**: no hardcoded model endpoint URLs. `CLI_PROXY_API_BASE_URL` and `GEMINI_API_BASE_URL` are env-driven and must use the same value.
 - **LLM provider policy**: backend provider calls go through `LLMService`; direct SDK calls elsewhere are forbidden.
@@ -118,8 +117,8 @@ cd worker && uv run ruff check .
 # embedding-service
 cd embedding-service && uv run uvicorn main:app --host 0.0.0.0 --port 8001
 
-# discord-bot
-cd discord-bot && pnpm build
+# hermes runtime + k8s deploy orchestration tests (same as CI)
+python3 -m pytest hermes-runtime/tests/offline k8s/tests
 
 # k8s
 cd k8s && ./deploy.sh -y

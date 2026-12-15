@@ -256,7 +256,7 @@ validate_hermes_caller_inputs() {
                 return 64
             fi
             ;;
-        cutover|upgrade)
+        upgrade|bootstrap)
             if [ -z "$HERMES_DEPLOY_IDENTITY" ] || [[ ! "$HERMES_DEPLOY_IDENTITY" =~ ^(user|group):[^[:space:]]+$ ]]; then
                 log_error "explicit Hermes deployment requires caller HERMES_DEPLOY_IDENTITY=user:<name> or group:<name>"
                 return 64
@@ -266,18 +266,8 @@ validate_hermes_caller_inputs() {
                 return 64
             fi
             ;;
-        rollback)
-            if [ -z "$HERMES_DEPLOY_IDENTITY" ] || [[ ! "$HERMES_DEPLOY_IDENTITY" =~ ^(user|group):[^[:space:]]+$ ]]; then
-                log_error "explicit Hermes deployment requires caller HERMES_DEPLOY_IDENTITY=user:<name> or group:<name>"
-                return 64
-            fi
-            if [ -n "$HERMES_IMAGE" ] || [ -n "$HERMES_CI_RECEIPT_FILE" ]; then
-                log_error "rollback rejects HERMES_IMAGE and HERMES_CI_RECEIPT_FILE"
-                return 64
-            fi
-            ;;
         *)
-            log_error "HERMES_DEPLOY_MODE must be unset, cutover, upgrade, or rollback"
+            log_error "HERMES_DEPLOY_MODE must be unset, upgrade, or bootstrap"
             return 64
             ;;
     esac
@@ -1087,9 +1077,8 @@ deploy_worker() {
     rm -f -- "$worker_deployment_file"
 }
 
-# Step 7.6: Discord Bot 배포
-# Hermes/legacy Discord owner dispatch. Durable owner state is authoritative;
-# workload existence is never used to choose an owner.
+# Step 7.6: Hermes Discord gateway dispatch. The durable owner record and its
+# verified snapshot, never workload existence, are the deployment authority.
 deploy_discord_owner() {
     local state_command=(python3 "$SCRIPT_DIR/hermes/deploy_state.py" dispatch --mode "$HERMES_DEPLOY_MODE")
     local result
@@ -1105,12 +1094,10 @@ deploy_discord_owner() {
     else
         local dispatch_status=0
         result=$("${state_command[@]}") || dispatch_status=$?
-        if [ "$dispatch_status" -eq 65 ] && [ -z "$HERMES_IMAGE" ]; then
-            # Without a candidate image the ordinary dispatch is a read-only check that never
-            # mutates Hermes, so out-of-band drift must not block the remaining deploy steps.
-            log_warning "Hermes live state drifted from its verified snapshot; Hermes left untouched. Re-snapshot via the hermes-deployer upgrade path."
-            return 0
-        fi
+        # Any nonzero exit (including 65: drift, a missing or damaged owner
+        # record, or a scaled-up leftover legacy Deployment) fails closed.
+        # Deploying an unmanaged Hermes gateway without a verified snapshot
+        # baseline would leave ordinary and upgrade deploys without an owner.
         if [ "$dispatch_status" -ne 0 ]; then
             log_error "Discord owner orchestration failed; see sanitized hermes_deploy diagnostics"
             return 1
@@ -1118,9 +1105,6 @@ deploy_discord_owner() {
     fi
 
     case "$result" in
-        ordinary-legacy-noop)
-            log_info "discord_owner=legacy action=noop ordinary_deploy=true"
-            ;;
         hermes-noop)
             log_info "discord_owner=hermes action=noop ordinary_deploy=true"
             ;;
@@ -1135,94 +1119,6 @@ deploy_discord_owner() {
             return 1
             ;;
     esac
-}
-
-
-deploy_discord_bot() {
-    log_info "Step 7.6: Discord Bot 배포"
-
-    # Discord Bot ConfigMap 생성
-    if [ -f "discord-bot-configmap.local.yaml" ]; then
-        log_info "discord-bot-configmap.local.yaml 사용"
-        if kubectl apply -f discord-bot-configmap.local.yaml -n "$NAMESPACE"; then
-            log_success "Discord Bot ConfigMap 생성 완료 (local)"
-        else
-            log_error "Discord Bot ConfigMap 생성 실패"
-            exit 1
-        fi
-    elif [ -f "discord-bot-configmap.yaml" ]; then
-        if kubectl apply -f discord-bot-configmap.yaml -n "$NAMESPACE"; then
-            log_success "Discord Bot ConfigMap 생성 완료"
-        else
-            log_error "Discord Bot ConfigMap 생성 실패"
-            exit 1
-        fi
-    fi
-
-    # Discord Bot Secret 생성 (로컬 파일 우선)
-    if [ -f "discord-bot-secret.local.yaml" ]; then
-        log_info "discord-bot-secret.local.yaml 사용"
-        if kubectl apply -f discord-bot-secret.local.yaml -n "$NAMESPACE"; then
-            log_success "Discord Bot Secret 생성 완료 (local)"
-        else
-            log_error "Discord Bot Secret 생성 실패"
-            exit 1
-        fi
-    elif [ -f "discord-bot-secret.yaml" ]; then
-        log_info "discord-bot-secret.yaml 사용"
-        if kubectl apply -f discord-bot-secret.yaml -n "$NAMESPACE"; then
-            log_success "Discord Bot Secret 생성 완료"
-        else
-            log_error "Discord Bot Secret 생성 실패"
-            exit 1
-        fi
-    else
-        log_warning "Discord Bot Secret 파일이 없습니다 (discord-bot-secret.local.yaml 또는 discord-bot-secret.yaml)"
-        log_warning "Discord Bot이 제대로 작동하지 않을 수 있습니다."
-    fi
-
-    # 이미지 태그 치환
-    local discord_bot_deployment_file
-    discord_bot_deployment_file="$(mktemp "${TMPDIR:-/tmp}/discord-bot-deployment.XXXXXX.yaml")" || {
-        log_error "Discord Bot Deployment 임시 파일 생성 실패"
-        exit 1
-    }
-    register_temp_file "$discord_bot_deployment_file"
-    sed "s|\${IMAGE_TAG:-latest}|$IMAGE_TAG|g" discord-bot-deployment.yaml > "$discord_bot_deployment_file"
-    echo "Discord Bot Deployment 임시 파일 생성 완료: $discord_bot_deployment_file"
-
-    if kubectl apply -f "$discord_bot_deployment_file" -n "$NAMESPACE"; then
-        log_success "Discord Bot Deployment 생성 완료"
-    else
-        log_error "Discord Bot Deployment 생성 실패"
-        exit 1
-    fi
-
-    if kubectl apply -f discord-bot-service.yaml -n "$NAMESPACE"; then
-        log_success "Discord Bot Service 생성 완료"
-    else
-        log_error "Discord Bot Service 생성 실패"
-        exit 1
-    fi
-
-    # 강제 롤아웃 리스타트 (latest 태그 갱신을 위해)
-    # 이미지가 변경되지 않았더라도(latest), 파드를 재시작하여 새 이미지를 pull하도록 함
-    log_info "Discord Bot Deployment 롤아웃 리스타트 실행..."
-    kubectl rollout restart deployment/discord-bot -n "$NAMESPACE"
-
-    # 롤아웃 완료 대기
-    log_info "Discord Bot 롤아웃 완료 대기 중..."
-    kubectl rollout status deployment/discord-bot -n "$NAMESPACE"
-
-    # 파드가 안정화될 때까지 잠시 대기
-    log_info "Discord Bot 파드 안정화 대기 중..."
-    sleep 5
-
-    # Discord Bot Pod 준비 대기
-    wait_for_pods "component=discord-bot" 300
-
-    # 임시 파일 정리
-    rm -f -- "$discord_bot_deployment_file"
 }
 
 # Session router와 worker가 같은 HMAC secret으로 session owner를 검증한다.
@@ -1757,7 +1653,6 @@ show_undeploy_confirmation() {
     echo -e "  - Ingress"
     echo -e "  - UI Deployment/Service"
     echo -e "  - AI 서비스 Deployment/Service"
-    echo -e "  - Discord Bot Deployment/Service"
     echo -e "  - Backend 서비스 Deployment/Service"
     echo -e "  - RabbitMQ Deployment/Service"
     echo -e "  - PostgreSQL Deployment/Service"
@@ -1843,43 +1738,6 @@ undeploy_worker() {
         log_success "Worker ServiceAccount 삭제 완료"
     else
         log_error "Worker ServiceAccount 삭제 실패"
-        return 1
-    fi
-}
-
-# 언디플로이: Discord Bot 리소스 삭제
-undeploy_discord_bot() {
-    log_info "Step 2.6: Discord Bot Deployment/Service 삭제 중..."
-
-    # Discord Bot Service 삭제
-    if kubectl delete service discord-bot-service -n "$NAMESPACE" --ignore-not-found=true; then
-        log_success "Discord Bot Service 삭제 완료"
-    else
-        log_error "Discord Bot Service 삭제 실패"
-        return 1
-    fi
-
-    # Discord Bot Deployment 삭제
-    if kubectl delete deployment discord-bot -n "$NAMESPACE" --ignore-not-found=true; then
-        log_success "Discord Bot Deployment 삭제 완료"
-    else
-        log_error "Discord Bot Deployment 삭제 실패"
-        return 1
-    fi
-
-    # Discord Bot ConfigMap 삭제
-    if kubectl delete configmap discord-bot-config -n "$NAMESPACE" --ignore-not-found=true; then
-        log_success "Discord Bot ConfigMap 삭제 완료"
-    else
-        log_error "Discord Bot ConfigMap 삭제 실패"
-        return 1
-    fi
-
-    # Discord Bot Secret 삭제
-    if kubectl delete secret discord-bot-secrets -n "$NAMESPACE" --ignore-not-found=true; then
-        log_success "Discord Bot Secret 삭제 완료"
-    else
-        log_error "Discord Bot Secret 삭제 실패"
         return 1
     fi
 }
@@ -2258,7 +2116,7 @@ show_help() {
     echo "  HERMES_IMAGE           caller-only immutable image subject; paired with receipt in ordinary mode"
     echo "  HERMES_CI_RECEIPT_FILE caller-only canonical GitHub Actions receipt path"
     echo "  HERMES_PROVENANCE_BUNDLE unsupported; nonempty values are rejected"
-    echo "  HERMES_DEPLOY_MODE     caller-only: unset, cutover, upgrade, or rollback"
+    echo "  HERMES_DEPLOY_MODE     caller-only: unset, upgrade, or bootstrap"
     echo "  HERMES_DEPLOY_IDENTITY caller-only restricted identity; explicit modes only"
     echo "  RETENTION_ACTIVE      preserve Discord rollback authority on undeploy (default: true)"
     echo "  DOCKER_REGISTRY        도커 레지스트리 (기본값: ghcr.io/skaldlabs)"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Failure-atomic Kubernetes orchestration for the retained Discord owners.
+"""Failure-atomic Kubernetes orchestration for the Hermes Discord gateway.
 
-The durable owner ConfigMap, not workload existence, selects the owner. Every
+The durable owner ConfigMap, not workload existence, holds the verified snapshot. Every
 mutation is bounded and read back. An indeterminate result writes no Kubernetes
 state itself, leaves the precreated operation Lease held, and terminates with
 RECOVERY_REQUIRED (exit 75).
@@ -35,7 +35,12 @@ NAMESPACE = os.environ.get("NAMESPACE", "skald")
 LEASE = "skald-discord-deploy-operation"
 OWNER_CONFIGMAP = "skald-discord-owner-state"
 OWNER_KEY = "owner.json"
-LEGACY_DEPLOYMENT = "discord-bot"
+# Retired before the legacy bot's source was removed. Accepted on read so a
+# pre-removal record stays readable (and revertable); writers keep the key.
+RETIRED_OWNER_KEY = "legacy_snapshot_ref"
+# Leftover legacy workload still present in the cluster. It is only observed
+# (replicas must be 0 while it exists); nothing in this module deploys it.
+LEGACY_GUARD_DEPLOYMENT = "discord-bot"
 HERMES_DEPLOYMENT = "hermes-gateway"
 REQUEST_TIMEOUT = int(os.environ.get("HERMES_KUBECTL_TIMEOUT_SECONDS", "30"))
 WAIT_SECONDS = int(os.environ.get("HERMES_LEASE_WAIT_SECONDS", "0"))
@@ -73,12 +78,12 @@ AUTHORIZATION_LANE = AuthorizationLane.UNSET
 
 # RBAC cannot restrict create by resourceName. Snapshot ConfigMaps are content-
 # addressed, so ConfigMap create/get are resource-scoped; other checks are named.
+# The leftover discord-bot Deployment is guarded while it exists in the cluster
+# (see ordinary_state); it has no config, secret, or service grants.
 OPERATOR_PERMISSIONS = (
     ("get", "leases.coordination.k8s.io", LEASE),
     ("update", "leases.coordination.k8s.io", LEASE),
-    ("get", "deployments.apps", LEGACY_DEPLOYMENT),
-    ("patch", "deployments.apps", LEGACY_DEPLOYMENT),
-    ("watch", "deployments.apps", LEGACY_DEPLOYMENT),
+    ("get", "deployments.apps", "discord-bot"),
     ("get", "deployments.apps", HERMES_DEPLOYMENT),
     ("patch", "deployments.apps", HERMES_DEPLOYMENT),
     ("watch", "deployments.apps", HERMES_DEPLOYMENT),
@@ -86,14 +91,9 @@ OPERATOR_PERMISSIONS = (
     ("get", "configmaps", None),
     ("create", "configmaps", None),
     ("update", "configmaps", OWNER_CONFIGMAP),
-    ("patch", "configmaps", "discord-bot-config"),
     ("patch", "configmaps", "hermes-gateway-config"),
-    ("get", "secrets", "discord-bot-secrets"),
     ("get", "secrets", "hermes-gateway-secrets"),
-    ("get", "services", "discord-bot-service"),
     ("create", "services", None),
-    ("patch", "services", "discord-bot-service"),
-    ("get", "services/proxy", "http:discord-bot-service:3000"),
 )
 SNAPSHOT_PRUNER_PERMISSIONS = (
     ("get", "leases.coordination.k8s.io", LEASE),
@@ -285,7 +285,7 @@ def current_snapshot_names(base: list[str]) -> tuple[str, ...]:
     except (AttributeError, TypeError, ValueError, UnicodeDecodeError):
         raise Exit(77, "Kubernetes authority permission preflight found an invalid owner record")
     names = []
-    for key in ("legacy_snapshot_ref", "hermes_verified_snapshot_ref"):
+    for key in ("hermes_verified_snapshot_ref",):
         ref = record.get(key)
         if ref is not None:
             if not isinstance(ref, str) or not ref.startswith(f"configmap://{NAMESPACE}/"):
@@ -615,18 +615,16 @@ def load_owner(*, required: bool = True) -> tuple[dict[str, Any], dict[str, Any]
         record = json.loads(raw)
     except (TypeError, ValueError):
         raise Exit(65, "Durable Discord owner record is invalid")
-    exact = {"schema_version", "namespace", "active_owner", "generation", "legacy_snapshot_ref", "hermes_verified_snapshot_ref", "verified_at", "verified_by", "smoke"}
-    if set(record) != exact or record.get("schema_version") != 1 or record.get("namespace") != NAMESPACE:
+    exact = {"schema_version", "namespace", "active_owner", "generation", "hermes_verified_snapshot_ref", "verified_at", "verified_by", "smoke"}
+    # Records written before the legacy bot's removal still carry it. It is
+    # accepted but never read; writers keep the key until schema_version 2.
+    if not exact.issubset(set(record)) or set(record) - exact - {RETIRED_OWNER_KEY} or record.get("schema_version") != 1 or record.get("namespace") != NAMESPACE:
         raise Exit(65, "Durable Discord owner record schema/namespace mismatch")
-    if record.get("active_owner") not in ("legacy", "hermes") or not isinstance(record.get("generation"), int) or record["generation"] < 1:
+    if record.get("active_owner") != "hermes" or not isinstance(record.get("generation"), int) or record["generation"] < 1:
         raise Exit(65, "Durable Discord owner record state is invalid")
-    if not valid_ref(record.get("legacy_snapshot_ref"), "skald-discord-legacy-"):
-        raise Exit(65, "Legacy snapshot reference is invalid")
-    if record["active_owner"] == "hermes" and not valid_ref(record.get("hermes_verified_snapshot_ref"), "skald-hermes-verified-"):
+    if not valid_ref(record.get("hermes_verified_snapshot_ref"), "skald-hermes-verified-"):
         raise Exit(65, "Hermes snapshot reference is invalid")
-    validate_snapshot(record["legacy_snapshot_ref"], "legacy")
-    if record.get("hermes_verified_snapshot_ref"):
-        validate_snapshot(record["hermes_verified_snapshot_ref"], "hermes")
+    validate_snapshot(record["hermes_verified_snapshot_ref"])
     return obj, record
 
 
@@ -643,7 +641,7 @@ def snapshot_prune_plan(record: dict[str, Any], snapshots: tuple[tuple[str, str]
         raise Exit(64, "Snapshot retention must be a positive integer")
     protected = {
         ref_name(ref)
-        for ref in (record.get("legacy_snapshot_ref"), record.get("hermes_verified_snapshot_ref"))
+        for ref in (record.get("hermes_verified_snapshot_ref"),)
         if isinstance(ref, str)
     }
     parsed: list[tuple[str, datetime]] = []
@@ -688,7 +686,7 @@ def list_hermes_snapshots() -> tuple[tuple[str, str], ...]:
             or not valid_ref(f"configmap://{NAMESPACE}/{name}", "skald-hermes-verified-")
         ):
             raise Exit(65, "Hermes snapshot list contains an invalid resource")
-        record, _ = validate_snapshot(f"configmap://{NAMESPACE}/{name}", "hermes")
+        record, _ = validate_snapshot(f"configmap://{NAMESPACE}/{name}")
         captured_at = record.get("captured_at")
         if not isinstance(captured_at, str):
             raise Exit(65, "Hermes snapshot record timestamp is invalid")
@@ -730,7 +728,7 @@ def prune_hermes_snapshots(args: argparse.Namespace) -> dict[str, Any]:
         candidates = snapshot_prune_plan(record, snapshots, retain=args.retain)
         protected = sorted(
             ref_name(ref)
-            for ref in (record["legacy_snapshot_ref"], record.get("hermes_verified_snapshot_ref"))
+            for ref in (record.get("hermes_verified_snapshot_ref"),)
             if isinstance(ref, str)
         )
         audit = {
@@ -762,67 +760,54 @@ def prune_hermes_snapshots(args: argparse.Namespace) -> dict[str, Any]:
         raise
 
 
-def validate_snapshot(ref: str, kind: str) -> tuple[dict[str, Any], dict[str, str]]:
+def legacy_guard_rv() -> str | None:
+    guard = get_json("deployment", LEGACY_GUARD_DEPLOYMENT, allow_missing=True)
+    if guard is None:
+        return None
+    if guard.get("spec", {}).get("replicas") != 0:
+        raise Exit(65, "Leftover legacy Deployment is not scale zero")
+    rv = guard.get("metadata", {}).get("resourceVersion")
+    if not isinstance(rv, str) or not rv:
+        raise Exit(65, "Leftover legacy Deployment resourceVersion is invalid")
+    return rv
+
+
+def validate_snapshot(ref: str) -> tuple[dict[str, Any], dict[str, str]]:
     obj = get_json("configmap", ref_name(ref))
     if obj is None or obj.get("immutable") is not True:
         raise Exit(65, "Snapshot is missing or mutable")
     data = obj.get("data") or {}
-    expected_data = {"record.json", "deployment.yaml", "service.yaml", "configmap.yaml"} if kind == "legacy" else {"record.json", "deployment.yaml", "configmap.yaml"}
+    expected_data = {"record.json", "deployment.yaml", "configmap.yaml"}
     if not isinstance(data, dict) or set(data) != expected_data or not all(isinstance(value, str) for value in data.values()):
         raise Exit(65, "Snapshot artifact schema is invalid")
     try:
         record = json.loads(data["record.json"])
         artifacts = {
             name: data[name].encode()
-            for name in SNAPSHOT_CODEC.ENTRY_ORDER[kind]
+            for name in SNAPSHOT_CODEC.ENTRY_ORDER["hermes"]
             if name != "record.json"
         }
-        digest = SNAPSHOT_CODEC.encode_snapshot(kind, record, artifacts)["snapshot_sha256"]
+        digest = SNAPSHOT_CODEC.encode_snapshot("hermes", record, artifacts)["snapshot_sha256"]
     except (KeyError, TypeError, ValueError):
         raise Exit(65, "Snapshot data is invalid")
-    common = {"schema_version", "kind", "namespace", "captured_at", "image", "deployment", "configmap", "secret_ref", "smoke_profile", "snapshot_sha256"}
-    expected_record = common | ({"service", "health"} if kind == "legacy" else set())
+    expected_record = {"schema_version", "kind", "namespace", "captured_at", "image", "deployment", "configmap", "secret_ref", "smoke_profile", "snapshot_sha256"}
     exact_keys(record, expected_record, "Snapshot record schema is invalid")
-    if record.get("schema_version") != 1 or record.get("kind") != kind or record.get("namespace") != NAMESPACE or record.get("snapshot_sha256") != digest or not obj.get("metadata", {}).get("name", "").endswith(digest[:16]):
+    if record.get("schema_version") != 1 or record.get("kind") != "hermes" or record.get("namespace") != NAMESPACE or record.get("snapshot_sha256") != digest or not obj.get("metadata", {}).get("name", "").endswith(digest[:16]):
         raise Exit(65, "Snapshot hash or binding is invalid")
     if not DIGEST_RE.fullmatch(record.get("image", "")):
         raise Exit(65, "Snapshot image is not immutable")
-    deployment_expected = HERMES_DEPLOYMENT if kind == "hermes" else LEGACY_DEPLOYMENT
-    artifact_contract(record, data, "configmap", "hermes-gateway-config" if kind == "hermes" else "discord-bot-config")
+    deployment_expected = HERMES_DEPLOYMENT
+    artifact_contract(record, data, "configmap", "hermes-gateway-config")
     artifact_contract(record, data, "deployment", deployment_expected)
     if record["deployment"].get("replicas") != 1:
         raise Exit(65, "Snapshot deployment replica contract is invalid")
     exact_keys(record["secret_ref"], {"name", "required_keys"}, "Snapshot Secret schema is invalid")
-    expected_secret = "hermes-gateway-secrets" if kind == "hermes" else "discord-bot-secrets"
-    if record["secret_ref"].get("name") != expected_secret or not isinstance(record["secret_ref"].get("required_keys"), list):
+    if record["secret_ref"].get("name") != "hermes-gateway-secrets" or record["secret_ref"].get("required_keys") != list(deployment_secret_keys(data["deployment.yaml"], deployment_expected)):
         raise Exit(65, "Snapshot Secret contract is invalid")
-    if kind == "hermes" and record["secret_ref"]["required_keys"] != list(deployment_secret_keys(data["deployment.yaml"], deployment_expected)):
-        raise Exit(65, "Snapshot Secret contract is invalid")
-    if kind == "legacy" and record["secret_ref"]["required_keys"] != ["DISCORD_BOT_TOKEN"]:
-        raise Exit(65, "Snapshot Secret contract is invalid")
-    if kind == "hermes":
-        exact_keys(record["deployment"], {"name", "data_key", "sha256", "replicas", "strategy", "argv"}, "Snapshot deployment schema is invalid")
-        if record["deployment"].get("strategy") != "Recreate" or record["deployment"].get("argv") != ["hermes", "gateway", "run"]:
-            raise Exit(65, "Hermes snapshot runtime contract is invalid")
-    else:
-        artifact_contract(record, data, "service", "discord-bot-service")
-        exact_keys(record["health"], {"service", "path", "json_ready"}, "Snapshot health schema is invalid")
-        if record["health"] != {"service": "discord-bot-service", "path": "/health", "json_ready": True}:
-            raise Exit(65, "Snapshot health contract is invalid")
+    exact_keys(record["deployment"], {"name", "data_key", "sha256", "replicas", "strategy", "argv"}, "Snapshot deployment schema is invalid")
+    if record["deployment"].get("strategy") != "Recreate" or record["deployment"].get("argv") != ["hermes", "gateway", "run"]:
+        raise Exit(65, "Hermes snapshot runtime contract is invalid")
     return record, data
-
-
-def mutate_scale(name: str, replicas: int) -> None:
-    require_operator_lane()
-    assert_lease()
-    patch = canonical({"spec": {"replicas": replicas}}).encode()
-    kubectl(["patch", "deployment", name, "-n", NAMESPACE, "--type=merge", "-p", patch.decode()], mutation=True)
-    try:
-        current = get_json("deployment", name, allow_missing=True)
-    except Exit:
-        recovery_required(f"scale readback failed for deployment/{name}")
-    if current is None or current.get("spec", {}).get("replicas") != replicas:
-        recovery_required(f"scale readback differs for deployment/{name}")
 
 
 def apply_bytes(payload: str) -> None:
@@ -835,14 +820,11 @@ def apply_bytes(payload: str) -> None:
     kubectl(["apply", "-f", "-", "-n", NAMESPACE], stdin=payload.encode(), mutation=True)
     readback_mutation(intended)
 
-def restore_snapshot(ref: str, kind: str) -> None:
-    _, data = validate_snapshot(ref, kind)
-    inactive = HERMES_DEPLOYMENT if kind == "legacy" else LEGACY_DEPLOYMENT
-    if get_json("deployment", inactive, allow_missing=True) is not None:
-        mutate_scale(inactive, 0)
-    for key in (("configmap.yaml", "service.yaml", "deployment.yaml") if kind == "legacy" else ("configmap.yaml", "deployment.yaml")):
+def restore_snapshot(ref: str) -> None:
+    _, data = validate_snapshot(ref)
+    for key in ("configmap.yaml", "deployment.yaml"):
         apply_bytes(data[key])
-    wait_rollout(LEGACY_DEPLOYMENT if kind == "legacy" else HERMES_DEPLOYMENT)
+    wait_rollout(HERMES_DEPLOYMENT)
 
 
 def wait_rollout(name: str) -> None:
@@ -866,23 +848,23 @@ def wait_rollout(name: str) -> None:
     raise Exit(65, f"Deployment/{name} rollout timed out")
 
 
-def smoke_evidence(owner: str) -> dict[str, str]:
+def smoke_evidence() -> dict[str, str]:
     if not SMOKE_DISABLED:
-        return smoke(owner)
+        return smoke()
     completed_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    log("discord_smoke_skipped", owner=owner, approval="user-approved")
+    log("discord_smoke_skipped", owner="hermes", approval="user-approved")
     return {
-        "profile": "legacy-mention" if owner == "legacy" else "hermes-functional-spec",
+        "profile": "hermes-functional-spec",
         "correlation_id": "user-approved-skip",
         "completed_at": completed_at,
     }
 
-def smoke(owner: str) -> dict[str, str]:
+def smoke() -> dict[str, str]:
     correlation = str(uuid.uuid4())
-    profile = os.environ.get("LEGACY_SMOKE_PROFILE" if owner == "legacy" else "HERMES_SMOKE_PROFILE")
+    profile = os.environ.get("HERMES_SMOKE_PROFILE")
     if not profile:
-        raise Exit(65, f"{owner} smoke profile is required")
-    secret_name = "discord-bot-secrets" if owner == "legacy" else "hermes-gateway-secrets"
+        raise Exit(65, "hermes smoke profile is required")
+    secret_name = "hermes-gateway-secrets"
     secret = get_json("secret", secret_name)
     encoded = (secret or {}).get("data", {}).get("DISCORD_BOT_TOKEN")
     if not encoded:
@@ -896,16 +878,16 @@ def smoke(owner: str) -> dict[str, str]:
     read_fd, write_fd = os.pipe()
     try:
         os.write(write_fd, token); os.close(write_fd); write_fd = -1
-        command = [sys.executable, str(K8S / "hermes" / "smoke.py"), "--owner", owner, "--token-fd", str(read_fd), "--profile", profile, "--correlation-id", correlation, "--timeout-seconds", str(SMOKE_TIMEOUT_SECONDS), "--http-timeout-seconds", "10", "--poll-seconds", "2", "--result-file", str(result_file)]
-        completed = subprocess.run(command, pass_fds=(read_fd,), timeout=SMOKE_TIMEOUT_SECONDS + SMOKE_PROCESS_GRACE_SECONDS, env={**os.environ, "SMOKE_OWNER": owner, "SMOKE_CORRELATION_ID": correlation, "SMOKE_RESULT_FILE": str(result_file), "SMOKE_TOKEN_FD": str(read_fd)})
+        command = [sys.executable, str(K8S / "hermes" / "smoke.py"), "--owner", "hermes", "--token-fd", str(read_fd), "--profile", profile, "--correlation-id", correlation, "--timeout-seconds", str(SMOKE_TIMEOUT_SECONDS), "--http-timeout-seconds", "10", "--poll-seconds", "2", "--result-file", str(result_file)]
+        completed = subprocess.run(command, pass_fds=(read_fd,), timeout=SMOKE_TIMEOUT_SECONDS + SMOKE_PROCESS_GRACE_SECONDS, env={**os.environ, "SMOKE_OWNER": "hermes", "SMOKE_CORRELATION_ID": correlation, "SMOKE_RESULT_FILE": str(result_file), "SMOKE_TOKEN_FD": str(read_fd)})
         if completed.returncode:
-            raise Exit(completed.returncode, f"{owner} smoke failed with category code {completed.returncode}")
+            raise Exit(completed.returncode, f"hermes smoke failed with category code {completed.returncode}")
         result = json.loads(result_file.read_text())
-        if result.get("status") != "success" or result.get("owner") != owner or result.get("correlation_id") != correlation:
-            raise Exit(70, f"{owner} smoke result correlation failed")
-        return {"profile": "legacy-mention" if owner == "legacy" else "hermes-functional-spec", "correlation_id": correlation, "completed_at": result["completed_at"]}
+        if result.get("status") != "success" or result.get("owner") != "hermes" or result.get("correlation_id") != correlation:
+            raise Exit(70, "hermes smoke result correlation failed")
+        return {"profile": "hermes-functional-spec", "correlation_id": correlation, "completed_at": result["completed_at"]}
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
-        raise Exit(71, f"{owner} smoke execution failed")
+        raise Exit(71, "hermes smoke execution failed")
     finally:
         if write_fd >= 0: os.close(write_fd)
         os.close(read_fd)
@@ -915,20 +897,21 @@ def smoke(owner: str) -> dict[str, str]:
         except OSError: pass
 
 
-def publish_owner(owner_obj: dict[str, Any], previous: dict[str, Any], owner: str, snapshot_ref: str, smoke_result: dict[str, str], verified_by: str) -> dict[str, Any]:
+def publish_owner(owner_obj: dict[str, Any], previous: dict[str, Any], snapshot_ref: str, smoke_result: dict[str, str], verified_by: str) -> dict[str, Any]:
     require_operator_lane()
     assert_lease()
+    # The previous record is carried forward as-is except for the fields below,
+    # so a pre-removal legacy_snapshot_ref key survives the write (schema 2 drops it).
     desired_record = dict(previous)
-    desired_record.update({"active_owner": owner, "generation": previous["generation"] + 1, "verified_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"), "verified_by": verified_by, "smoke": smoke_result})
-    if owner == "hermes": desired_record["hermes_verified_snapshot_ref"] = snapshot_ref
+    desired_record.update({"active_owner": "hermes", "generation": previous["generation"] + 1, "verified_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"), "verified_by": verified_by, "smoke": smoke_result, "hermes_verified_snapshot_ref": snapshot_ref})
     desired = copy.deepcopy(owner_obj); desired.setdefault("data", {})[OWNER_KEY] = canonical(desired_record)
     try:
         observed = replace_exact(desired, expected_kind="configmap", expected_name=OWNER_CONFIGMAP)
     except Conflict:
         current_obj, current = load_owner(required=True)  # conclusive conflict: fresh durable authority only
         if canonical(current) != canonical(desired_record):
-            restore_snapshot(current["legacy_snapshot_ref"] if current["active_owner"] == "legacy" else current["hermes_verified_snapshot_ref"], current["active_owner"])
-            smoke_evidence(current["active_owner"])
+            restore_snapshot(current["hermes_verified_snapshot_ref"])
+            smoke_evidence()
             raise Exit(73, "Owner index conflict reconciled to current durable owner")
         observed = current_obj
     if observed.get("data", {}).get(OWNER_KEY) != canonical(desired_record):
@@ -988,7 +971,7 @@ def create_hermes_snapshot(deployment_yaml: str) -> str:
     existing = get_json("configmap", name, allow_missing=True)
     if existing is None:
         create_exact(manifest)
-    validate_snapshot(f"configmap://{NAMESPACE}/{name}", "hermes")
+    validate_snapshot(f"configmap://{NAMESPACE}/{name}")
     return f"configmap://{NAMESPACE}/{name}"
 
 
@@ -1002,93 +985,49 @@ def hermes_preflight(rendered: str) -> str:
     if not required or not required.issubset(present): raise Exit(65, "Hermes Secret required key names are missing")
     return config_yaml
 
-def adopt_legacy() -> tuple[dict[str, Any], dict[str, Any]]:
-    require_operator_lane()
-    deployment = get_json("deployment", LEGACY_DEPLOYMENT)
-    service = get_json("service", "discord-bot-service")
-    configmap = get_json("configmap", "discord-bot-config")
-    if deployment is None or service is None or configmap is None:
-        raise Exit(65, "Legacy adoption resources are incomplete")
-    containers = deployment.get("spec", {}).get("template", {}).get("spec", {}).get("containers") or []
-    image = containers[0].get("image", "") if containers else ""
-    hermes = get_json("deployment", HERMES_DEPLOYMENT, allow_missing=True)
-    if deployment.get("spec", {}).get("replicas") != 1 or not DIGEST_RE.fullmatch(image) or (hermes and hermes.get("spec", {}).get("replicas", 0) != 0):
-        raise Exit(65, "Legacy adoption requires immutable legacy replicas=1 and Hermes replicas=0")
-    # The retained legacy Deployment is already proven ready by Kubernetes rollout.
-    # Service proxy checks are intermittently unavailable through impersonated kubectl
-    # on this cluster, so correlated Discord smoke remains the behavioral oracle.
-    smoke_result = smoke_evidence("legacy")
-    for obj in (deployment, service, configmap):
-        obj.pop("status", None)
-        for key in ("creationTimestamp", "generation", "managedFields", "resourceVersion", "uid"): obj.get("metadata", {}).pop(key, None)
-    artifacts = {"deployment.yaml":canonical(deployment)+"\n", "service.yaml":canonical(service)+"\n", "configmap.yaml":canonical(configmap)+"\n"}
-    record = {"schema_version":1,"kind":"legacy","namespace":NAMESPACE,"captured_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"image":image,"deployment":{"name":LEGACY_DEPLOYMENT,"data_key":"deployment.yaml","sha256":hashlib.sha256(artifacts["deployment.yaml"].encode()).hexdigest(),"replicas":1},"service":{"name":"discord-bot-service","data_key":"service.yaml","sha256":hashlib.sha256(artifacts["service.yaml"].encode()).hexdigest()},"configmap":{"name":"discord-bot-config","data_key":"configmap.yaml","sha256":hashlib.sha256(artifacts["configmap.yaml"].encode()).hexdigest()},"secret_ref":{"name":"discord-bot-secrets","required_keys":["DISCORD_BOT_TOKEN"]},"health":{"service":"discord-bot-service","path":"/health","json_ready":True},"smoke_profile":"legacy-mention"}
-    encoded = SNAPSHOT_CODEC.encode_snapshot(
-        "legacy", record, {name: payload.encode() for name, payload in artifacts.items()}
-    )
-    name = f"skald-discord-legacy-{encoded['name_suffix']}"
-    artifacts["record.json"] = encoded["record_json"].decode()
-    snapshot = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":name,"namespace":NAMESPACE,"labels":{"app.kubernetes.io/part-of":"skald","skald.io/discord-record":"true","skald.io/record-kind":"legacy","skald.io/namespace-binding":NAMESPACE}},"immutable":True,"data":artifacts}
-    create_exact(snapshot)
-    ref = f"configmap://{NAMESPACE}/{name}"; validate_snapshot(ref, "legacy")
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z")
-    owner = {"schema_version":1,"namespace":NAMESPACE,"active_owner":"legacy","generation":1,"legacy_snapshot_ref":ref,"hermes_verified_snapshot_ref":None,"verified_at":now,"verified_by":"cutover-adopt","smoke":smoke_result}
-    manifest = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":OWNER_CONFIGMAP,"namespace":NAMESPACE},"data":{OWNER_KEY:canonical(owner)}}
-    create_exact(manifest)
-    loaded = load_owner(required=True)
-    if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("initial owner readback failed")
-    return loaded
-def cutover(owner_obj: dict[str, Any], record: dict[str, Any]) -> None:
-    require_operator_lane()
-    if record["active_owner"] != "legacy": raise Exit(65, "cutover requires active_owner=legacy")
-    rendered = render_hermes()
-    config_yaml = hermes_preflight(rendered)
-    rendered = bind_hermes_config_checksum(rendered, config_yaml)
-    smoke_evidence("legacy")  # preflight before stopping legacy
-    previous_ref = record["legacy_snapshot_ref"]
-    try:
-        mark_destructive_boundary()
-        mutate_scale(LEGACY_DEPLOYMENT, 0)
-        apply_bytes(config_yaml)
-        apply_bytes(rendered)
-        wait_rollout(HERMES_DEPLOYMENT)
-        result = smoke_evidence("hermes")
-        snapshot = create_hermes_snapshot(rendered)
-        publish_owner(owner_obj, record, "hermes", snapshot, result, "cutover")
-    except Exit as failure:
-        if failure.code == 75: raise
-        restore_snapshot(previous_ref, "legacy")
-        smoke_evidence("legacy")
-        raise
-
 
 def upgrade(owner_obj: dict[str, Any], record: dict[str, Any]) -> None:
     require_operator_lane()
-    if record["active_owner"] != "hermes": raise Exit(65, "upgrade requires active_owner=hermes")
     previous_ref = record["hermes_verified_snapshot_ref"]
     rendered = render_hermes()
     config_yaml = hermes_preflight(rendered)
     rendered = bind_hermes_config_checksum(rendered, config_yaml)
     try:
         mark_destructive_boundary()
-        mutate_scale(LEGACY_DEPLOYMENT, 0) if get_json("deployment", LEGACY_DEPLOYMENT, allow_missing=True) else None
+        legacy_guard_rv()
         apply_bytes(config_yaml); apply_bytes(rendered); wait_rollout(HERMES_DEPLOYMENT)
-        result = smoke_evidence("hermes"); snapshot = create_hermes_snapshot(rendered)
-        publish_owner(owner_obj, record, "hermes", snapshot, result, "upgrade")
+        result = smoke_evidence(); snapshot = create_hermes_snapshot(rendered)
+        publish_owner(owner_obj, record, snapshot, result, "upgrade")
     except Exit as failure:
         if failure.code == 75: raise
-        restore_snapshot(previous_ref, "hermes"); smoke_evidence("hermes")
+        restore_snapshot(previous_ref); smoke_evidence()
         raise
 
 
-def rollback(owner_obj: dict[str, Any], record: dict[str, Any]) -> None:
+# First installation (and disaster recovery after the owner record is lost).
+# Runs only while no owner record exists. dispatch re-checks absence after the
+# Lease (so a pre-apply race cannot strand an unmanaged Deployment), and
+# create_exact is the atomic claim on the record.
+def bootstrap() -> None:
     require_operator_lane()
-    if record["active_owner"] == "legacy":
-        smoke_evidence("legacy"); return
+    legacy_guard_rv()
+    if load_owner(required=False) is not None:
+        raise Exit(65, "bootstrap requires no existing durable Discord owner record")
+    rendered = render_hermes()
+    config_yaml = hermes_preflight(rendered)
+    rendered = bind_hermes_config_checksum(rendered, config_yaml)
     mark_destructive_boundary()
-    restore_snapshot(record["legacy_snapshot_ref"], "legacy")
-    result = smoke_evidence("legacy")
-    publish_owner(owner_obj, record, "legacy", record["legacy_snapshot_ref"], result, "rollback")
+    apply_bytes(config_yaml)
+    apply_bytes(rendered)
+    wait_rollout(HERMES_DEPLOYMENT)
+    result = smoke_evidence()
+    snapshot = create_hermes_snapshot(rendered)
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    owner = {"schema_version":1,"namespace":NAMESPACE,"active_owner":"hermes","generation":1,"hermes_verified_snapshot_ref":snapshot,"verified_at":now,"verified_by":"bootstrap","smoke":result}
+    manifest = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":OWNER_CONFIGMAP,"namespace":NAMESPACE},"data":{OWNER_KEY:canonical(owner)}}
+    create_exact(manifest)
+    loaded = load_owner(required=True)
+    if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
 
 
 def _unique_object(pairs: list[tuple[str, Any]], message: str) -> dict[str, Any]:
@@ -1387,15 +1326,19 @@ def image_patch(deployment: dict[str, Any], prior: str, candidate: str) -> list[
 
 
 def ordinary_state(owner_obj: dict[str, Any], record: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
-    lease = get_json("lease", LEASE); legacy = get_json("deployment", LEGACY_DEPLOYMENT); live = get_json("deployment", HERMES_DEPLOYMENT)
-    if lease is None or holder(lease) or record["active_owner"] != "hermes" or legacy is None or live is None or legacy.get("spec", {}).get("replicas") != 0 or live.get("spec", {}).get("replicas") != 1:
+    lease = get_json("lease", LEASE); live = get_json("deployment", HERMES_DEPLOYMENT)
+    if lease is None or holder(lease) or live is None or live.get("spec", {}).get("replicas") != 1:
         raise Exit(65, "Ordinary Hermes authority, Lease, or replica invariant failed")
-    snapshot_record, snapshot_data = validate_snapshot(record["hermes_verified_snapshot_ref"], "hermes"); snapshot = parse_single_object(snapshot_data["deployment.yaml"])
+    # The leftover guard deployment must stay at zero replicas: at any other
+    # value it would be a second token owner. Once it is deleted from the
+    # cluster this check drops out with it (legacy_rv stays None).
+    legacy_rv = legacy_guard_rv()
+    snapshot_record, snapshot_data = validate_snapshot(record["hermes_verified_snapshot_ref"]); snapshot = parse_single_object(snapshot_data["deployment.yaml"])
     normalized_live, current, _ = normalized_deployment(live); normalized_snapshot, _, _ = normalized_deployment(snapshot)
     if normalized_live != normalized_snapshot: raise Exit(65, "Live Hermes PodTemplate differs from the verified snapshot")
     config = get_json("configmap", "hermes-gateway-config"); snapshot_config = parse_single_object(snapshot_data["configmap.yaml"])
     if config is None or relevant_object(config) != relevant_object(snapshot_config): raise Exit(65, "Live Hermes ConfigMap differs from the verified snapshot")
-    baseline = {"owner":canonical(owner_obj),"lease":canonical(lease),"legacy_rv":legacy.get("metadata", {}).get("resourceVersion"),"snapshot_image":snapshot_record["image"]}
+    baseline = {"owner":canonical(owner_obj),"lease":canonical(lease),"legacy_rv":legacy_rv,"snapshot_image":snapshot_record["image"]}
     return baseline, live, current
 
 
@@ -1446,7 +1389,6 @@ def restore_ordinary_candidate(baseline: dict[str, Any], candidate: str, prior: 
 def ordinary_dispatch(receipt: dict[str, Any] | None) -> str:
     loaded = load_owner(required=True); assert loaded is not None
     owner_obj, record = loaded
-    if record["active_owner"] == "legacy": return "ordinary-legacy-noop"
     baseline, live, prior = ordinary_state(owner_obj, record)
     if receipt is None or receipt["subject"] == prior: return "hermes-noop"
     candidate = receipt["subject"]; live = assert_ordinary_unchanged(baseline, prior)
@@ -1466,8 +1408,8 @@ def ordinary_dispatch(receipt: dict[str, Any] | None) -> str:
 
 
 def dispatch(mode: str, preverified_file: str = "", preverified_sha256: str = "") -> str:
-    if mode not in ("", "cutover", "upgrade", "rollback"):
-        raise Exit(64, "HERMES_DEPLOY_MODE must be unset, cutover, upgrade, or rollback")
+    if mode not in ("", "upgrade", "bootstrap"):
+        raise Exit(64, "HERMES_DEPLOY_MODE must be unset, upgrade, or bootstrap")
     if not mode:
         image = os.environ.get("HERMES_IMAGE", "")
         if not image:
@@ -1476,29 +1418,24 @@ def dispatch(mode: str, preverified_file: str = "", preverified_sha256: str = ""
             return ordinary_dispatch(None)
         return ordinary_dispatch(load_preverified_candidate(preverified_file, preverified_sha256))
 
-    preflight_owner = load_owner(required=mode != "cutover")
-    if mode in ("cutover", "upgrade"):
-        hermes_configmap_yaml()
+    preflight_owner = load_owner(required=mode != "bootstrap")
+    hermes_configmap_yaml()
     acquire()
     assert_lease()
     try:
         locked_owner = load_owner(required=False)
-        if locked_owner is None:
-            if mode != "cutover":
-                raise Exit(65, "Durable Discord owner record is missing")
-            owner_obj, record = adopt_legacy()
+        if mode == "bootstrap":
+            bootstrap()
         else:
+            if locked_owner is None:
+                raise Exit(65, "Durable Discord owner record is missing")
             owner_obj, record = locked_owner
-        if mode == "cutover": cutover(owner_obj, record)
-        elif mode == "upgrade": upgrade(owner_obj, record)
-        else: rollback(owner_obj, record)
-        # Final equivalence: active one, inactive zero, and owner smoke before clear.
-        _, final = load_owner(required=True)
-        inactive = HERMES_DEPLOYMENT if final["active_owner"] == "legacy" else LEGACY_DEPLOYMENT
-        inactive_obj = get_json("deployment", inactive, allow_missing=True)
-        if inactive_obj and inactive_obj.get("spec", {}).get("replicas", 0) != 0:
-            recovery_required("inactive owner is not scale zero")
-        smoke_evidence(final["active_owner"])
+            upgrade(owner_obj, record)
+        # Final equivalence: the active Hermes owner holds its verified snapshot,
+        # and the leftover legacy Deployment (if still present) is scale zero.
+        load_owner(required=True)
+        legacy_guard_rv()
+        smoke_evidence()
         release()
         return "managed"
     except BaseException:
@@ -1520,14 +1457,11 @@ def retained_undeploy() -> None:
     acquire()
     try:
         assert_lease()
-        _, record = load_owner(required=True)
-        inactive = HERMES_DEPLOYMENT if record["active_owner"] == "legacy" else LEGACY_DEPLOYMENT
-        if get_json("deployment", inactive, allow_missing=True):
-            mark_destructive_boundary()
-            mutate_scale(inactive, 0)
-        smoke_evidence(record["active_owner"])
+        load_owner(required=True)
+        legacy_guard_rv()
+        smoke_evidence()
         release()
-        log("discord_retention", action="preserve", active_owner=record["active_owner"])
+        log("discord_retention", action="preserve", active_owner="hermes")
     except BaseException:
         error = sys.exc_info()[1]
         if DESTRUCTIVE_BOUNDARY_CROSSED:
@@ -1579,14 +1513,15 @@ def recover(args: argparse.Namespace) -> None:
         os.chmod(audit_path, 0o600)
     except OSError:
         raise Exit(65, "Recovery audit file is not writable")
-    target = record["legacy_snapshot_ref"] if record["active_owner"] == "legacy" else record["hermes_verified_snapshot_ref"]
+    target = record["hermes_verified_snapshot_ref"]
     # Recovery authorization remains attributed to evidence["actor"], while all
     # Kubernetes mutations are fenced by the already-held Lease identity.
     ACTOR = evidence["holder"]
     mark_destructive_boundary()
     try:
-        restore_snapshot(target, record["active_owner"])
-        smoke_result = smoke_evidence(record["active_owner"])
+        legacy_guard_rv()
+        restore_snapshot(target)
+        smoke_result = smoke_evidence()
         audit = {**evidence, "smoke":smoke_result, "completed_at":datetime.now(timezone.utc).isoformat()}
         try:
             audit_path.write_text(canonical(audit)+"\n", encoding="utf-8")
