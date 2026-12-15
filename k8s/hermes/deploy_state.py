@@ -809,6 +809,22 @@ def validate_snapshot(ref: str) -> tuple[dict[str, Any], dict[str, str]]:
     return record, data
 
 
+def scale_to_zero(name: str) -> None:
+    require_operator_lane()
+    assert_lease()
+    deployment = get_json("deployment", name, allow_missing=True)
+    if deployment is None:
+        return
+    patch = canonical({"spec": {"replicas": 0}}).encode()
+    kubectl(["patch", "deployment", name, "-n", NAMESPACE, "--type=merge", "-p", patch.decode()], mutation=True)
+    try:
+        current = get_json("deployment", name, allow_missing=True)
+    except Exit:
+        recovery_required(f"scale-to-zero readback failed for deployment/{name}")
+    if current is None or current.get("spec", {}).get("replicas") != 0:
+        recovery_required(f"scale-to-zero readback differs for deployment/{name}")
+
+
 def apply_bytes(payload: str) -> None:
     require_operator_lane()
     assert_lease()
@@ -1016,20 +1032,31 @@ def bootstrap() -> None:
     config_yaml = hermes_preflight(rendered)
     rendered = bind_hermes_config_checksum(rendered, config_yaml)
     mark_destructive_boundary()
-    apply_bytes(config_yaml)
-    apply_bytes(rendered)
-    wait_rollout(HERMES_DEPLOYMENT)
-    result = smoke_evidence()
-    snapshot = create_hermes_snapshot(rendered)
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    owner = {"schema_version":1,"namespace":NAMESPACE,"active_owner":"hermes","generation":1,"hermes_verified_snapshot_ref":snapshot,"verified_at":now,"verified_by":"bootstrap","smoke":result}
-    manifest = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":OWNER_CONFIGMAP,"namespace":NAMESPACE},"data":{OWNER_KEY:canonical(owner)}}
     try:
-        create_exact(manifest)
-    except Conflict:
-        recovery_required("bootstrap owner record was claimed concurrently")
-    loaded = load_owner(required=True)
-    if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
+        apply_bytes(config_yaml)
+        apply_bytes(rendered)
+        wait_rollout(HERMES_DEPLOYMENT)
+        result = smoke_evidence()
+        snapshot = create_hermes_snapshot(rendered)
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        owner = {"schema_version":1,"namespace":NAMESPACE,"active_owner":"hermes","generation":1,"hermes_verified_snapshot_ref":snapshot,"verified_at":now,"verified_by":"bootstrap","smoke":result}
+        manifest = {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":OWNER_CONFIGMAP,"namespace":NAMESPACE},"data":{OWNER_KEY:canonical(owner)}}
+        try:
+            create_exact(manifest)
+        except Conflict:
+            recovery_required("bootstrap owner record was claimed concurrently")
+        loaded = load_owner(required=True)
+        if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
+    except Exit as failure:
+        if failure.code == 75: raise
+        # The owner record was never claimed, so there is no snapshot to restore
+        # and recover() cannot run. Scale the unverified Deployment back to zero
+        # and clear the boundary so dispatch releases the Lease and the operator
+        # can fix the cause and retry bootstrap.
+        scale_to_zero(HERMES_DEPLOYMENT)
+        global DESTRUCTIVE_BOUNDARY_CROSSED
+        DESTRUCTIVE_BOUNDARY_CROSSED = False
+        raise
 
 
 def _unique_object(pairs: list[tuple[str, Any]], message: str) -> dict[str, Any]:
@@ -1428,8 +1455,6 @@ def dispatch(mode: str, preverified_file: str = "", preverified_sha256: str = ""
     assert_lease()
     try:
         if mode == "bootstrap":
-            if load_owner(required=False) is not None:
-                raise Exit(65, "bootstrap requires no existing durable Discord owner record")
             bootstrap()
         else:
             locked_owner = load_owner(required=False)
@@ -1481,7 +1506,7 @@ def retained_undeploy() -> None:
 
 def recover(args: argparse.Namespace) -> None:
     require_operator_lane()
-    global ACTOR
+    global ACTOR, DESTRUCTIVE_BOUNDARY_CROSSED
     evidence_path = Path(args.evidence_file)
     try:
         evidence_stat = evidence_path.stat()
@@ -1510,7 +1535,42 @@ def recover(args: argparse.Namespace) -> None:
     lease = get_json("lease", LEASE)
     if lease is None or holder(lease) != evidence["holder"] or not holder(lease):
         raise Exit(65, "Recovery holder evidence does not match")
-    _, record = load_owner(required=True)
+    loaded = load_owner(required=False)
+    if loaded is None:
+        # A bootstrap that failed before claiming the owner record leaves the
+        # Lease held with nothing to restore. The audited cleanup below scales
+        # the unverified Deployment to zero, clears the boundary, and releases
+        # the Lease so the operator can retry bootstrap after fixing the cause.
+        audit_path = Path(args.audit_file)
+        try:
+            audit_path.write_text(canonical({**evidence, "status":"bootstrap-cleanup-started", "owner_snapshot": None})+"\n", encoding="utf-8")
+            os.chmod(audit_path, 0o600)
+        except OSError:
+            raise Exit(65, "Recovery audit file is not writable")
+        ACTOR = evidence["holder"]
+        mark_destructive_boundary()
+        try:
+            legacy_guard_rv()
+            scale_to_zero(HERMES_DEPLOYMENT)
+            if load_owner(required=False) is not None:
+                recovery_required("owner record appeared during bootstrap cleanup")
+            DESTRUCTIVE_BOUNDARY_CROSSED = False
+            try:
+                audit = {**evidence, "status":"bootstrap-cleanup-completed", "owner_snapshot": None, "completed_at":datetime.now(timezone.utc).isoformat()}
+                audit_path.write_text(canonical(audit)+"\n", encoding="utf-8")
+                os.chmod(audit_path, 0o600)
+            except OSError:
+                DESTRUCTIVE_BOUNDARY_CROSSED = True
+                recovery_required("recovery audit finalization failed")
+            release()
+        except BaseException:
+            error = sys.exc_info()[1]
+            if isinstance(error, Exit) and error.code == 75:
+                raise
+            detail = error.message if isinstance(error, Exit) else type(error).__name__
+            recovery_required(f"bootstrap cleanup failed after destructive boundary: {detail}")
+        return
+    _, record = loaded
     if not isinstance(evidence.get("owner_snapshot"), dict) or canonical(evidence["owner_snapshot"]) != canonical(record):
         raise Exit(65, "Recovery owner snapshot evidence does not match")
     audit_path = Path(args.audit_file)
