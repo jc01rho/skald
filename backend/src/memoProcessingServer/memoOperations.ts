@@ -90,16 +90,19 @@ export const buildContextualContent = (
     title: string | null,
     headingPath?: string
 ): string => {
-    const prefix: string[] = []
-    if (title && title.trim() !== '') {
-        prefix.push(`[제목: ${title.trim()}]`)
-    }
-    if (headingPath && headingPath.trim() !== '') {
-        prefix.push(headingPath.trim())
-    }
-    if (prefix.length === 0) {
+    const hasTitle = Boolean(title && title.trim() !== '')
+    const hasHeadingPath = Boolean(headingPath && headingPath.trim() !== '')
+    if (!hasTitle && !hasHeadingPath) {
         return chunkContent
     }
+    if (hasTitle && !hasHeadingPath) {
+        return `[제목: ${title!.trim()}]\n---\n${chunkContent}`
+    }
+    const prefix: string[] = []
+    if (hasTitle) {
+        prefix.push(`[제목: ${title!.trim()}]`)
+    }
+    prefix.push(headingPath!.trim())
     return `${prefix.join(' > ')} ---\n${chunkContent}`
 }
 
@@ -205,9 +208,11 @@ export const createMemoChunks = async (
     const parentSplitterInstance = initParentSplitter()
     const childSplitterInstance = initChildSplitter()
     const parentChunksText = await parentSplitterInstance.splitText(content)
+    const useHeadingPath = !CONTEXTUAL_RETRIEVAL_ENABLED && HEADING_PATH_PREFIX_ENABLED
     const allChildChunks: MemoChunk[] = []
     const allParentChunks: MemoParentChunk[] = []
     let globalChildIndex = 0
+    let parentSearchFrom = 0
     for (let parentIndex = 0; parentIndex < parentChunksText.length; parentIndex++) {
         const parentText = parentChunksText[parentIndex]
         const parentChunk = _createParentChunk(em, memoUuid, projectId, parentText, parentIndex)
@@ -226,10 +231,15 @@ export const createMemoChunks = async (
             )
             embeddingContents = contextualChunks.map((c) => c.content)
         }
-        const childHeadingPaths =
-            !CONTEXTUAL_RETRIEVAL_ENABLED && HEADING_PATH_PREFIX_ENABLED
-                ? headingPathsForChunks(content, childChunksText)
-                : childChunksText.map(() => undefined)
+        let childHeadingPaths: Array<string | undefined> = childChunksText.map(() => undefined)
+        if (useHeadingPath) {
+            const parentStart = content.indexOf(parentText, parentSearchFrom)
+            const searchFrom = parentStart >= 0 ? parentStart : parentSearchFrom
+            childHeadingPaths = headingPathsForChunks(content, childChunksText, searchFrom)
+            if (parentStart >= 0) {
+                parentSearchFrom = parentStart + 1
+            }
+        }
         // Create child chunks with embeddings, linked to parent
         const childPromises = childChunksText.map((childText, localChildIndex) =>
             _createChildChunk(

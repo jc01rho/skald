@@ -58,6 +58,36 @@ describe('headingPath', () => {
             expect(headings.map((h) => h.text)).toEqual(['실제'])
         })
 
+        it('does not close a fence on a line with an info string', () => {
+            const doc = ['# 상위', '', '```', 'const x = 1', '```ts', '# 코드 주석', '```', '', '## 다음', '본문'].join('\n')
+            expect(extractHeadings(doc).map((h) => h.text)).toEqual(['상위', '다음'])
+        })
+
+        it('does not open a fence for an inline triple-backtick paragraph', () => {
+            const doc = ['```foo``` 설명 문장', '', '# 헤딩', '본문'].join('\n')
+            expect(extractHeadings(doc).map((h) => h.text)).toEqual(['헤딩'])
+        })
+
+        it('handles tilde fences', () => {
+            const doc = ['# 상위', '', '~~~', '# 코드', '~~~', '', '## 다음', '본문'].join('\n')
+            expect(extractHeadings(doc).map((h) => h.text)).toEqual(['상위', '다음'])
+        })
+
+        it('handles CRLF line endings', () => {
+            const doc = ['# 개요', '', '## 설치', '', '본문'].join('\r\n')
+            const headings = extractHeadings(doc)
+            expect(headings.map((h) => [h.level, h.text])).toEqual([
+                [1, '개요'],
+                [2, '설치'],
+            ])
+            expect(headingPathAt(doc, doc.indexOf('본문'))).toBe('개요 > 설치')
+        })
+
+        it('skips an empty heading made only of closing hashes', () => {
+            expect(extractHeadings('# ###\n본문')).toEqual([])
+            expect(extractHeadings('# C# 언어\n본문').map((h) => h.text)).toEqual(['C# 언어'])
+        })
+
         it('returns an empty list for a document without headings', () => {
             expect(extractHeadings('헤딩 없이\n그냥 본문만 있습니다.')).toEqual([])
         })
@@ -124,12 +154,26 @@ describe('headingPath', () => {
         it('returns empty paths for a document without headings', () => {
             expect(headingPathsForChunks('본문 하나\n본문 둘', ['본문 하나', '본문 둘'])).toEqual(['', ''])
         })
+
+        it('honours a start offset so a later parent does not rematch an earlier section', () => {
+            const doc = ['# 첫 섹션', '', '공통 본문', '', '# 둘째 섹션', '', '공통 본문'].join('\n')
+            const secondStart = doc.indexOf('# 둘째 섹션')
+            expect(headingPathsForChunks(doc, ['공통 본문'], secondStart)).toEqual(['둘째 섹션'])
+        })
+
+        it('maps overlapping adjacent chunks to their true starts', () => {
+            const doc = ['# 상위', '', '가나다라마바사', '', '## 하위', '', '아자차카타파하'].join('\n')
+            const first = doc.slice(doc.indexOf('가나다라마바사'), doc.indexOf('가나다라마바사') + 6)
+            const overlapStart = doc.indexOf('# 하위')
+            const second = doc.slice(overlapStart, overlapStart + 8)
+            expect(headingPathsForChunks(doc, [first, second])).toEqual(['상위', '상위 > 하위'])
+        })
     })
 })
 
 describe('buildContextualContent heading prefix', () => {
     it('keeps the legacy title-only format when no heading path is given', () => {
-        expect(buildContextualContent('청크 본문', '문서 제목')).toBe('[제목: 문서 제목] ---\n청크 본문')
+        expect(buildContextualContent('청크 본문', '문서 제목')).toBe('[제목: 문서 제목]\n---\n청크 본문')
     })
 
     it('combines title and heading path into one prefix line', () => {
@@ -146,6 +190,21 @@ describe('buildContextualContent heading prefix', () => {
     })
 
     it('defaults the heading prefix switch to enabled unless set to false', () => {
+        const original = process.env.HEADING_PATH_PREFIX_ENABLED
+        try {
+            delete process.env.HEADING_PATH_PREFIX_ENABLED
+            jest.resetModules()
+            const fresh = require('../memoProcessingServer/memoOperations') as typeof import('../memoProcessingServer/memoOperations')
+            expect(fresh.HEADING_PATH_PREFIX_ENABLED).toBe(true)
+            process.env.HEADING_PATH_PREFIX_ENABLED = 'false'
+            jest.resetModules()
+            const off = require('../memoProcessingServer/memoOperations') as typeof import('../memoProcessingServer/memoOperations')
+            expect(off.HEADING_PATH_PREFIX_ENABLED).toBe(false)
+        } finally {
+            if (original === undefined) delete process.env.HEADING_PATH_PREFIX_ENABLED
+            else process.env.HEADING_PATH_PREFIX_ENABLED = original
+            jest.resetModules()
+        }
         expect(HEADING_PATH_PREFIX_ENABLED).toBe(process.env.HEADING_PATH_PREFIX_ENABLED !== 'false')
     })
 })
