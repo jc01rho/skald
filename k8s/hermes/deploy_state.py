@@ -1045,8 +1045,6 @@ def bootstrap() -> None:
             create_exact(manifest)
         except Conflict:
             recovery_required("bootstrap owner record was claimed concurrently")
-        loaded = load_owner(required=True)
-        if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
     except Exit as failure:
         if failure.code == 75: raise
         # The owner record was never claimed, so there is no snapshot to restore
@@ -1057,6 +1055,14 @@ def bootstrap() -> None:
         global DESTRUCTIVE_BOUNDARY_CROSSED
         DESTRUCTIVE_BOUNDARY_CROSSED = False
         raise
+    # Past this point the owner record exists. A readback failure must stay
+    # recoverable: never scale the gateway down or clear the boundary here,
+    # because load_owner()/recover() can then restore the verified snapshot.
+    try:
+        loaded = load_owner(required=True)
+    except Exit:
+        recovery_required("bootstrap owner readback failed")
+    if loaded is None or canonical(loaded[1]) != canonical(owner): recovery_required("bootstrap owner readback failed")
 
 
 def _unique_object(pairs: list[tuple[str, Any]], message: str) -> dict[str, Any]:
@@ -1541,6 +1547,11 @@ def recover(args: argparse.Namespace) -> None:
         # Lease held with nothing to restore. The audited cleanup below scales
         # the unverified Deployment to zero, clears the boundary, and releases
         # the Lease so the operator can retry bootstrap after fixing the cause.
+        # Evidence approving a snapshot restore must never take this path: with
+        # no owner record there is nothing to restore, and scaling down a live
+        # gateway on mismatched evidence would be an unapproved outage.
+        if evidence.get("owner_snapshot") is not None:
+            raise Exit(65, "Recovery owner snapshot evidence does not match")
         audit_path = Path(args.audit_file)
         try:
             audit_path.write_text(canonical({**evidence, "status":"bootstrap-cleanup-started", "owner_snapshot": None})+"\n", encoding="utf-8")

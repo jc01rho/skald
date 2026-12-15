@@ -913,6 +913,51 @@ def test_recover_without_owner_scales_down_and_releases(monkeypatch, tmp_path):
     assert audit["owner_snapshot"] is None
 
 
+def test_bootstrap_readback_failure_keeps_boundary_and_gateway(monkeypatch):
+    state = load_state()
+    events = []
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
+    reads = iter([None, state.Exit(65, "snapshot read failed")])
+
+    def load_owner(required=True):
+        value = next(reads)
+        if isinstance(value, state.Exit):
+            raise value
+        return value
+
+    monkeypatch.setattr(state, "load_owner", load_owner)
+    monkeypatch.setattr(state, "render_hermes", lambda: "deployment")
+    monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
+    monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
+    monkeypatch.setattr(state, "apply_bytes", lambda payload: events.append(f"apply:{payload}"))
+    monkeypatch.setattr(state, "wait_rollout", lambda name: events.append(f"rollout:{name}"))
+    monkeypatch.setattr(state, "smoke_evidence", lambda: {"profile": "hermes-functional-spec", "correlation_id": "id", "completed_at": "now"})
+    monkeypatch.setattr(state, "create_hermes_snapshot", lambda _: "configmap://skald/skald-hermes-verified-0000000000000000")
+    monkeypatch.setattr(state, "create_exact", lambda obj: obj)
+    monkeypatch.setattr(state, "scale_to_zero", lambda name: events.append(f"scale:{name}:0"))
+    with pytest.raises(state.Exit) as caught:
+        state.bootstrap()
+    assert caught.value.code == 75
+    assert "bootstrap owner readback failed" in caught.value.message
+    assert state.DESTRUCTIVE_BOUNDARY_CROSSED is True
+    assert events == ["apply:config", "apply:deployment", "rollout:hermes-gateway"]
+
+
+def test_recover_without_owner_rejects_snapshot_evidence(monkeypatch, tmp_path):
+    state = load_state()
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_text(json.dumps(recovery_evidence(owner()))); evidence_path.chmod(0o600)
+    mutated = []
+    monkeypatch.setattr(state, "get_json", lambda kind, name, **kwargs: {"spec":{"holderIdentity":"dead-holder"}} if kind == "lease" else None)
+    monkeypatch.setattr(state, "load_owner", lambda required=True: None)
+    monkeypatch.setattr(state, "scale_to_zero", lambda name: mutated.append(name))
+    with pytest.raises(state.Exit) as caught:
+        state.recover(SimpleNamespace(evidence_file=str(evidence_path), audit_file=str(tmp_path / "audit.json")))
+    assert caught.value.code == 65
+    assert mutated == []
+    assert not (tmp_path / "audit.json").exists()
+
+
 def test_ordinary_candidate_rollout_with_guard_absent(monkeypatch):
     state = load_state()
     state.AUTHORIZATION_LANE = state.AuthorizationLane.ORDINARY
