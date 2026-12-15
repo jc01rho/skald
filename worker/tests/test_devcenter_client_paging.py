@@ -135,14 +135,14 @@ async def test_paging_never_requests_more_than_max_pages(make_client, httpx_mock
 
     def _full_page(request: httpx.Request) -> httpx.Response:
         page = int(request.url.params["page"])
-        items = [_project(page * 10 + 1), _project(page * 10 + 2)]
+        items = [{"id": page * 10 + 1, "source": "PROJECT"}, {"id": page * 10 + 2, "source": "PROJECT"}]
         return httpx.Response(200, json=_envelope(items, total=10_000))
 
-    httpx_mock.add_callback(_full_page, url=re.compile(rf"^{re.escape(PROJECTS_URL)}\?"), is_reusable=True)
+    httpx_mock.add_callback(_full_page, url=re.compile(rf"^{re.escape(BOARD_URL)}\?"), is_reusable=True)
 
-    projects = await make_client(page_size=2).list_projects()
+    with pytest.raises(RuntimeError, match=re.escape("/projects/90/board/posts did not finish within 3 pages")):
+        await make_client(page_size=2).list_board_items(90)
 
-    assert [project["id"] for project in projects] == [11, 12, 21, 22, 31, 32]
     assert _pages(httpx_mock) == ["1", "2", "3"]
 
 

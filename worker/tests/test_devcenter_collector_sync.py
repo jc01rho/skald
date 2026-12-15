@@ -341,9 +341,10 @@ class TestSyncAll:
         result = await make_collector(client, request_delay=0.0).sync_all()
 
         assert result == {"total": 1, "processed": 1, "failed": 0}
-        assert client.get_post.await_count == 2
+        assert client.get_post.await_count == 1
+        assert client.list_comments.await_count == 1
         assert skald_client.upsert_memo.await_count == 2
-        sleep_mock.assert_awaited_once_with(1.5)
+        assert sleep_mock.await_args_list == [call(1.5)]
 
     async def test_stops_the_run_when_the_circuit_stays_open(self, skald_client, sleep_mock, make_collector):
         client = _board_client([PROJECT], {PROJECT_ID: [_item(11), _item(12)]})
@@ -360,8 +361,10 @@ class TestSyncAll:
             await make_collector(client, request_delay=0.0).sync_all()
 
         assert sleep_mock.await_args_list == [call(1.5)] * CIRCUIT_MAX_WAITS
-        assert client.get_post.await_count == CIRCUIT_MAX_WAITS + 1
+        assert client.get_post.await_count == 1
+        assert client.list_comments.await_count == 1
         assert skald_client.upsert_memo.await_count == CIRCUIT_MAX_WAITS + 1
         reference_ids = [call_.kwargs["reference_id"] for call_ in skald_client.upsert_memo.await_args_list]
         assert reference_ids == [blocked_reference] * (CIRCUIT_MAX_WAITS + 1)
-        assert [call_.kwargs["post_id"] for call_ in client.get_post.await_args_list] == [11] * (CIRCUIT_MAX_WAITS + 1)
+        # The run stops at the blocked post, so the second post is never fetched.
+        assert [call_.kwargs["post_id"] for call_ in client.get_post.await_args_list] == [11]

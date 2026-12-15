@@ -126,8 +126,21 @@ def collector():
     )
 
 
+DETAIL_HEADER_KEYS = ("projectId", "projectName", "storyId", "storyName", "issueKey")
+
+
 def memo_for(collector: DevcenterCollector, item: dict, post: dict) -> tuple:
     return collector.build_memo(PROJECT, item, post, COMMENTS)
+
+
+def story_detail_without_header_fields(**overrides) -> dict:
+    detail = {key: value for key, value in STORY_POST.items() if key not in DETAIL_HEADER_KEYS}
+    detail.update(overrides)
+    return detail
+
+
+def header_lines(content: str, label: str) -> list[str]:
+    return [line for line in content.splitlines() if line.startswith(f"> {label}: ")]
 
 
 @pytest.mark.parametrize(("item", "post", "expected_title"), TITLED_BOARD_CASES)
@@ -231,6 +244,35 @@ def test_build_memo_project_metadata_omits_story_keys(collector):
     assert "storyId=" not in metadata["source_url"]
     for key in ("story_id", "story_name", "issue_key"):
         assert key not in metadata
+
+
+def test_build_memo_story_detail_without_header_fields_falls_back_to_the_project_and_item(collector):
+    detail = story_detail_without_header_fields()
+
+    _, content, _, metadata, _ = memo_for(collector, STORY_ITEM, detail)
+
+    assert header_lines(content, "프로젝트") == ["> 프로젝트: Enterprise 2999.1 Release(90)"]
+    assert header_lines(content, "스토리") == ["> 스토리: Example story(895)"]
+    assert header_lines(content, "이슈키") == ["> 이슈키: EXAMPLE-1"]
+    assert metadata["story_id"] == STORY_ID
+    assert metadata["story_name"] == "Example story"
+    assert metadata["issue_key"] == "EXAMPLE-1"
+
+
+def test_build_memo_story_detail_values_win_over_the_list_item(collector):
+    detail = story_detail_without_header_fields(
+        projectName="Detail project",
+        storyName="Detail story",
+        issueKey="EXAMPLE-2",
+    )
+
+    _, content, _, metadata, _ = memo_for(collector, STORY_ITEM, detail)
+
+    assert header_lines(content, "프로젝트") == ["> 프로젝트: Detail project(90)"]
+    assert header_lines(content, "스토리") == ["> 스토리: Detail story(895)"]
+    assert header_lines(content, "이슈키") == ["> 이슈키: EXAMPLE-2"]
+    assert metadata["story_name"] == "Detail story"
+    assert metadata["issue_key"] == "EXAMPLE-2"
 
 
 def test_build_memo_story_item_without_story_id_raises(collector):

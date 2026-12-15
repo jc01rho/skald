@@ -178,8 +178,12 @@ async def devcenter_sync_job() -> None:
     logger.info("Starting scheduled devcenter sync")
     started_at = datetime.now(UTC)
     try:
+        sync_state = get_sync_state_manager()
+        sync_state.record_sync_start("devcenter")
         result = await get_devcenter_collector().sync_all()
         processed, failed = _require_clean_result("devcenter", result)
+        # A clean run clears an earlier durable failure, so /health does not keep reporting it.
+        sync_state.record_sync_success("devcenter", items_processed=processed)
         _last_runs["devcenter"] = datetime.now(UTC)
         sync_jobs_total.labels(source="devcenter", status="success").inc()
         sync_job_duration_seconds.labels(source="devcenter").observe((datetime.now(UTC) - started_at).total_seconds())

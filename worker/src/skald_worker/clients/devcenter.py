@@ -4,12 +4,9 @@ import json
 from typing import Any
 
 import httpx
-import structlog
 
 from skald_worker.config import settings
 from skald_worker.retry import with_retry
-
-logger = structlog.get_logger(__name__)
 
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGES = 200
@@ -34,7 +31,7 @@ class DevcenterClient:
         retry_min_wait: float = DEFAULT_RETRY_MIN_WAIT,
         retry_max_wait: float = DEFAULT_RETRY_MAX_WAIT,
     ):
-        self.base_url = (base_url or settings.devcenter_base_url).rstrip("/")
+        self.base_url = (base_url or settings.devcenter_base_url).strip().rstrip("/")
         self.access_key = (access_key or settings.devcenter_access_key).strip()
         # h11 echoes an invalid header value into its error text, which reaches logs and /health.
         if not (self.access_key.isascii() and self.access_key.isprintable()):
@@ -108,20 +105,13 @@ class DevcenterClient:
                 f"Devcenter post detail mismatch: requested post {post_id}, returned post {returned_id}"
             )
 
-        normalized = _normalize_source(source)
-        if normalized == "PROJECT" and detail.get("storyId") is not None:
+        if _normalize_source(source) == "STORY":
+            _check_owner(detail, "storyId", story_id, required=True)
+        elif detail.get("storyId") is not None:
             raise DevcenterRoutingError(
                 f"Devcenter post detail mismatch: requested PROJECT post {post_id}, got a STORY post"
             )
-        owner_key = "storyId" if normalized == "STORY" else "projectId"
-        expected_owner = story_id if normalized == "STORY" else project_id
-        returned_owner = detail.get(owner_key)
-        if returned_owner is not None and str(returned_owner) != str(expected_owner):
-            raise DevcenterRoutingError(
-                f"Devcenter post detail mismatch: requested {owner_key} {expected_owner}, "
-                f"returned {owner_key} {returned_owner}"
-            )
-
+        _check_owner(detail, "projectId", project_id, required=False)
         return detail
 
     async def list_comments(
@@ -160,7 +150,7 @@ class DevcenterClient:
             page += 1
 
         if page > MAX_PAGES:
-            logger.warning("Devcenter paging stopped at MAX_PAGES", path=path, max_pages=MAX_PAGES, items=len(items))
+            raise RuntimeError(f"Devcenter paging for {path} did not finish within {MAX_PAGES} pages")
         return items
 
     def _post_path(
@@ -182,3 +172,13 @@ class DevcenterClient:
 
 def _normalize_source(source: str) -> str:
     return str(source or "").strip().upper()
+
+
+def _check_owner(detail: dict[str, Any], key: str, expected: Any, *, required: bool) -> None:
+    returned = detail.get(key)
+    if returned is None and not required:
+        return
+    if str(returned) != str(expected):
+        raise DevcenterRoutingError(
+            f"Devcenter post detail mismatch: requested {key} {expected}, returned {key} {returned}"
+        )

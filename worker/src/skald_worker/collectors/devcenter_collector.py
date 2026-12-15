@@ -90,7 +90,16 @@ class DevcenterCollector:
         post_id = post["id"]
         source_url = build_source_url(self.web_base_url, source, project["id"], post_id, story_id)
         title = build_memo_title(post.get("type"), post.get("title"))
-        content = render_post_markdown(source, post, comments, source_url)
+        # The header lines fall back to the list item and project like the metadata does.
+        rendered_post = {
+            "projectId": project.get("id"),
+            "projectName": project.get("name"),
+            "storyId": item.get("storyId"),
+            "storyName": item.get("storyName"),
+            "issueKey": item.get("issueKey"),
+            **{key: value for key, value in post.items() if value is not None},
+        }
+        content = render_post_markdown(source, rendered_post, comments, source_url)
         metadata = build_metadata(
             source=source,
             product_code=product_code,
@@ -105,7 +114,12 @@ class DevcenterCollector:
         return title, content, reference_id, metadata, tags
 
     async def sync_post(self, project: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-        """Fetch one post with its comments and upsert it as a ``devcenter`` memo."""
+        """Fetch one post with its comments and upsert it as a ``devcenter`` memo.
+
+        An open Skald circuit is waited out and only the upsert is retried, so one backend hiccup does
+        not fail every remaining post (the release collector learned this from a 429 cascade). A circuit
+        that is still open after ``CIRCUIT_MAX_WAITS`` waits propagates.
+        """
         source = item["source"]
         project_id = project["id"]
         story_id = item.get("storyId")
@@ -123,14 +137,28 @@ class DevcenterCollector:
             post_id=post_id,
         )
         title, content, reference_id, metadata, tags = self.build_memo(project, item, post, comments)
-        return await get_skald_client().upsert_memo(
-            title=title,
-            content=content,
-            reference_id=reference_id,
-            source=DEVCENTER_SOURCE,
-            metadata=metadata,
-            tags=tags,
-        )
+        waits = 0
+        while True:
+            try:
+                return await get_skald_client().upsert_memo(
+                    title=title,
+                    content=content,
+                    reference_id=reference_id,
+                    source=DEVCENTER_SOURCE,
+                    metadata=metadata,
+                    tags=tags,
+                )
+            except CircuitBreakerError as exc:
+                if waits == CIRCUIT_MAX_WAITS:
+                    raise
+                waits += 1
+                logger.warning(
+                    "Skald circuit open; waiting before retrying devcenter post",
+                    project_id=project_id,
+                    post_id=post_id,
+                    wait_seconds=exc.recovery_time,
+                )
+                await asyncio.sleep(exc.recovery_time)
 
     async def sync_all(self) -> dict[str, int]:
         """Sync every post of the collected projects and return ``{"total", "processed", "failed"}``.
@@ -169,7 +197,7 @@ class DevcenterCollector:
             for item in items:
                 attempted += 1
                 try:
-                    await self._sync_post_waiting_out_circuit(project, item)
+                    await self.sync_post(project, item)
                     processed += 1
                 except CircuitBreakerError:
                     raise
@@ -188,25 +216,6 @@ class DevcenterCollector:
         failed = failed_listings + failed_posts
         logger.info("Devcenter sync completed", total=total, processed=processed, failed=failed)
         return {"total": total, "processed": processed, "failed": failed}
-
-    async def _sync_post_waiting_out_circuit(self, project: dict[str, Any], item: dict[str, Any]) -> None:
-        """Retry a post once an open Skald circuit recovers, so one backend hiccup does not fail every
-        remaining post of the run (the release collector learned this from a 429 cascade). A circuit that
-        is still open after ``CIRCUIT_MAX_WAITS`` waits propagates and stops the run."""
-        for waits in range(CIRCUIT_MAX_WAITS + 1):
-            try:
-                await self.sync_post(project, item)
-                return
-            except CircuitBreakerError as exc:
-                if waits == CIRCUIT_MAX_WAITS:
-                    raise
-                logger.warning(
-                    "Skald circuit open; waiting before retrying devcenter post",
-                    project_id=project.get("id"),
-                    post_id=item.get("id"),
-                    wait_seconds=exc.recovery_time,
-                )
-                await asyncio.sleep(exc.recovery_time)
 
 
 _devcenter_collector: DevcenterCollector | None = None

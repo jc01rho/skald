@@ -56,6 +56,25 @@ async def test_trailing_slashes_of_the_base_url_are_removed(devcenter_settings, 
     assert str(http_client.base_url) == BASE_URL + "/"
 
 
+@pytest.mark.parametrize(
+    "raw_base_url",
+    [
+        " https://devcenter.example.test/api/backend/ \n",
+        "\thttps://devcenter.example.test/api/backend/\t",
+    ],
+)
+async def test_base_url_whitespace_is_stripped_before_the_request(
+    devcenter_settings, make_client, httpx_mock, raw_base_url
+):
+    httpx_mock.add_response(json={"list": []})
+    client = make_client(base_url=raw_base_url, access_key="test-key")
+
+    await client.get_json("/projects")
+
+    assert client.base_url == BASE_URL
+    assert str(httpx_mock.get_request().url) == BASE_URL + "/projects"
+
+
 @pytest.mark.parametrize("raw_access_key", ["test-key\n", "  test-key  "])
 async def test_access_key_whitespace_is_stripped_from_the_authorization_header(
     devcenter_settings, make_client, httpx_mock, raw_access_key

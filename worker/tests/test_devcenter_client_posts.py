@@ -188,17 +188,39 @@ async def test_get_post_project_source_routes_by_absent_story_id(client, httpx_m
         assert await client.get_post("PROJECT", 90, None, 39) == detail
 
 
+async def test_get_post_accepts_project_detail_without_project_id(client, httpx_mock):
+    payload = without(project_detail(), "projectId")
+    httpx_mock.add_response(method="GET", url=PROJECT_URL, json=payload)
+
+    assert await client.get_post("PROJECT", 90, None, 39) == payload
+
+
+@pytest.mark.parametrize("payload", [without(story_detail(), "storyId"), story_detail(storyId=None)])
+async def test_get_post_rejects_story_detail_without_story_id(client, httpx_mock, payload):
+    httpx_mock.add_response(method="GET", url=STORY_URL, json=payload)
+
+    with pytest.raises(DevcenterRoutingError):
+        await client.get_post("STORY", 90, 895, 39)
+
+    assert len(httpx_mock.get_requests()) == 1
+
+
 @pytest.mark.parametrize(
-    ("source", "story_id", "url", "payload"),
+    ("payload", "rejected"),
     [
-        ("STORY", 895, STORY_URL, without(story_detail(), "storyId", "projectId")),
-        ("PROJECT", None, PROJECT_URL, without(project_detail(), "projectId")),
+        (story_detail(projectId=91), True),
+        (story_detail(projectId=90), False),
+        (without(story_detail(), "projectId"), False),
     ],
 )
-async def test_get_post_accepts_detail_without_board_owner_key(client, httpx_mock, source, story_id, url, payload):
-    httpx_mock.add_response(method="GET", url=url, json=payload)
+async def test_get_post_story_detail_project_id_must_match_when_present(client, httpx_mock, payload, rejected):
+    httpx_mock.add_response(method="GET", url=STORY_URL, json=payload)
 
-    assert await client.get_post(source, 90, story_id, 39) == payload
+    if rejected:
+        with pytest.raises(DevcenterRoutingError):
+            await client.get_post("STORY", 90, 895, 39)
+    else:
+        assert await client.get_post("STORY", 90, 895, 39) == payload
 
 
 @pytest.mark.parametrize(
