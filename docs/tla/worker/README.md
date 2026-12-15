@@ -1,6 +1,6 @@
 # worker 영역 TLA+ 검토 (docs/tla/worker)
 
-대상: `worker/src/skald_worker/`(서킷 브레이커, Notion 증분 커서, 스케줄러/수동 /sync 겹침, 재시도)와 `discord-bot/`(스트리밍 편집기, 멘션 핸들러).
+대상: `worker/src/skald_worker/`(서킷 브레이커, Notion 증분 커서, 스케줄러/수동 /sync 겹침, 재시도)와 `discord-bot/`(스트리밍 편집기, 멘션 핸들러; 이 검토 뒤 저장소에서 제거됨).
 소스 기준: 워크트리 `/home/whrho/git/skald-wt/tla-review` (origin/main, acb7241).
 실행 명령(모든 cfg 공통):
 
@@ -171,6 +171,8 @@ cd docs/tla/worker
 ---
 
 ## 4. Discord 스트리밍 편집 (`DiscordStream.tla`)
+
+> 이 절이 다룬 `discord-bot/`은 검토 뒤 저장소에서 제거됐다(Discord 응답은 hermes-gateway가 맡는다). DS 결함은 코드와 함께 종료됐고, 아래 내용은 검토 기록으로만 남긴다.
 
 ### 모델링한 것 (코드 대응)
 

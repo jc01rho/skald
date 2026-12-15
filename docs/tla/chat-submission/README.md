@@ -265,6 +265,6 @@ cd docs/tla/chat-submission
 ### 의도적으로 모델링하지 않은 것
 - `references`/`progress` 이벤트: 클라이언트가 `progress`를 무시(`chatStore.ts:242-244`)하고 `references`는 내용과 같은 키잉이라 토큰과 동일하게 취급.
 - 비스트리밍 경로(`chat.ts:349-572`, self-RAG 재생성), 응답 캐시, 직접 응답 스트리밍(`chat.ts:309-315`, await 없이 한 번에 씀), lazy reprocess.
-- Discord 봇(`discord-bot/`)과 hermes 같은 다른 SSE 소비자, 같은 채팅을 여러 탭에서 동시에 쓰는 경우(서버 `sent_at` 순서로 질문/답변이 섞일 수 있으나 UI 상태 머신 밖).
+- Discord 봇(`discord-bot/`, 검토 뒤 제거됨)과 hermes 같은 다른 SSE 소비자, 같은 채팅을 여러 탭에서 동시에 쓰는 경우(서버 `sent_at` 순서로 질문/답변이 섞일 수 있으나 UI 상태 머신 밖).
 - 공개 채팅 `chat_id`를 임의로 넣으면 같은 프로젝트의 다른 채팅(Playground 포함) 히스토리가 LLM 컨텍스트로 들어가는 문제(`publicChat.ts:51-52` TODO, `chatUtils.ts:22`): 보안 검토 범위라 여기서는 기록만 합니다. UUID v4라 추측은 어렵습니다.
 - 공개 채팅은 ragGraph를 헤더 전에 돌려(`publicChat.ts:68`) keepAlive가 없으므로 긴 RAG는 ingress 타임아웃(504)으로 끝날 수 있음. 이 경우 `!response.ok` 경로로 정상 처리되어 모델에서는 `QRag` 실패와 같음.

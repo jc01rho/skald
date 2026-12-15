@@ -127,6 +127,8 @@ java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 4 -cleanup -deadlock
 
 디스코드 편집기는 모든 쓰기를 한 체인으로 직렬화하므로, REST 실패가 없으면 오래된 편집이 최종 답변을 덮는 순서는 없다(`DiscordStream_nofail` 통과). 서킷브레이커는 영원히 열린 채 멈추지는 않는다(`CircuitBreaker_live` 통과). 근거는 [worker/README.md](worker/README.md).
 
+DS-1~3이 가리키는 `discord-bot/`은 이 검토 뒤 저장소에서 제거돼 해당 결함은 종료됐다.
+
 ## 재검증 기록
 
 영역 보고서를 받은 뒤 대표 cfg를 직접 다시 돌려 표와 대조했다(2026-11-03~04, linux5). 통과 실행은 상태 수까지 같았고 위반 실행은 같은 속성이 깨졌다.

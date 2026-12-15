@@ -24,7 +24,7 @@ from pathlib import Path
 from string import Formatter
 
 DISCORD_ID_PATTERN = re.compile(r"^[1-9][0-9]{16,19}$")
-BASE_PROFILE_KEYS = {
+PROFILE_KEYS = {
     "schema_version",
     "guild_id",
     "channel_id",
@@ -33,6 +33,7 @@ BASE_PROFILE_KEYS = {
     "probe_template",
     "required_response_substrings",
     "forbidden_response_substrings",
+    "functional_spec_id",
 }
 
 
@@ -43,9 +44,8 @@ def template_fields(value: str) -> set[str]:
         fail(64, "profile_schema")
 
 
-def validate_profile(profile: object, owner: str) -> dict:
-    expected = BASE_PROFILE_KEYS | ({"functional_spec_id"} if owner == "hermes" else set())
-    if not isinstance(profile, dict) or set(profile) != expected:
+def validate_profile(profile: object) -> dict:
+    if not isinstance(profile, dict) or set(profile) != PROFILE_KEYS:
         fail(64, "profile_schema")
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
         fail(64, "profile_schema")
@@ -58,7 +58,7 @@ def validate_profile(profile: object, owner: str) -> dict:
     if len(set(operators)) != len(operators):
         fail(64, "profile_schema")
     probe = profile["probe_template"]
-    required_probe_fields = {"correlation_id", "owner"} | ({"functional_spec_id"} if owner == "hermes" else set())
+    required_probe_fields = {"correlation_id", "owner", "functional_spec_id"}
     if not isinstance(probe, str) or not probe.strip() or template_fields(probe) != required_probe_fields:
         fail(64, "profile_schema")
     for key in ("required_response_substrings", "forbidden_response_substrings"):
@@ -69,7 +69,7 @@ def validate_profile(profile: object, owner: str) -> dict:
             fail(64, "profile_schema")
     if not profile["required_response_substrings"] or not any("{correlation_id}" in value for value in profile["required_response_substrings"]):
         fail(64, "profile_schema")
-    if owner == "hermes" and (not isinstance(profile["functional_spec_id"], str) or not profile["functional_spec_id"].strip()):
+    if not isinstance(profile["functional_spec_id"], str) or not profile["functional_spec_id"].strip():
         fail(64, "profile_schema")
     return profile
 
@@ -160,7 +160,9 @@ def atomic_result(path: Path, value: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--owner", choices=("legacy", "hermes"), required=True)
+    # The owner value is retained in the profile template and result document
+    # contracts; the CLI accepts only the remaining gateway owner.
+    parser.add_argument("--owner", choices=("hermes",), required=True)
     parser.add_argument("--token-fd", type=int, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--correlation-id", required=True)
@@ -174,7 +176,7 @@ def main() -> int:
         if correlation.version != 4 or str(correlation) != args.correlation_id.lower():
             fail(64, "cli_or_profile")
         validate_bounds(args.timeout_seconds, args.http_timeout_seconds, args.poll_seconds)
-        profile = validate_profile(json.loads(args.profile.read_text(encoding="utf-8")), args.owner)
+        profile = validate_profile(json.loads(args.profile.read_text(encoding="utf-8")))
     except (OSError, ValueError, json.JSONDecodeError):
         fail(64, "cli_or_profile")
 
@@ -191,7 +193,7 @@ def main() -> int:
     started_epoch = time.time()
     started_at = utc_now()
     probe_template = profile["probe_template"]
-    probe_text = probe_template.format(correlation_id=args.correlation_id, owner=args.owner, functional_spec_id=profile.get("functional_spec_id") or "")
+    probe_text = probe_template.format(correlation_id=args.correlation_id, owner=args.owner, functional_spec_id=profile["functional_spec_id"])
     print(probe_text, file=sys.stderr, flush=True)
     print(f"discord_smoke status=awaiting_operator owner={args.owner} correlation_id={args.correlation_id}", file=sys.stderr, flush=True)
     parent_channel_id = profile["channel_id"]
