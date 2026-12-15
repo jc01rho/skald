@@ -988,11 +988,11 @@ def hermes_preflight(rendered: str) -> str:
 def upgrade(owner_obj: dict[str, Any], record: dict[str, Any]) -> None:
     require_operator_lane()
     previous_ref = record["hermes_verified_snapshot_ref"]
+    legacy_guard_rv()
     rendered = render_hermes()
     config_yaml = hermes_preflight(rendered)
     rendered = bind_hermes_config_checksum(rendered, config_yaml)
     try:
-        legacy_guard_rv()
         mark_destructive_boundary()
         apply_bytes(config_yaml); apply_bytes(rendered); wait_rollout(HERMES_DEPLOYMENT)
         result = smoke_evidence(); snapshot = create_hermes_snapshot(rendered)
@@ -1427,10 +1427,12 @@ def dispatch(mode: str, preverified_file: str = "", preverified_sha256: str = ""
     acquire()
     assert_lease()
     try:
-        locked_owner = load_owner(required=False)
         if mode == "bootstrap":
+            if load_owner(required=False) is not None:
+                raise Exit(65, "bootstrap requires no existing durable Discord owner record")
             bootstrap()
         else:
+            locked_owner = load_owner(required=False)
             if locked_owner is None:
                 raise Exit(65, "Durable Discord owner record is missing")
             owner_obj, record = locked_owner

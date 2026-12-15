@@ -794,6 +794,38 @@ def test_dispatch_bootstrap_rejects_existing_owner_before_lease(monkeypatch):
     assert leased == []
 
 
+def test_dispatch_bootstrap_happy_path(monkeypatch):
+    state = load_state()
+    events = []
+    monkeypatch.setattr(state, "load_owner", lambda required=True: (None if not required else ({}, owner())))
+    monkeypatch.setattr(state, "hermes_configmap_yaml", lambda: "config")
+    monkeypatch.setattr(state, "acquire", lambda: events.append("acquire"))
+    monkeypatch.setattr(state, "assert_lease", lambda: events.append("assert"))
+    monkeypatch.setattr(state, "release", lambda: events.append("release"))
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: events.append("guard") or None)
+    monkeypatch.setattr(state, "bootstrap", lambda: events.append("bootstrap"))
+    monkeypatch.setattr(state, "smoke_evidence", lambda: {"profile": "hermes-functional-spec", "correlation_id": "id", "completed_at": "now"})
+    assert state.dispatch("bootstrap") == "managed"
+    assert events == ["acquire", "assert", "bootstrap", "guard", "release"]
+
+
+def test_upgrade_rejects_scaled_guard_deployment_without_mutation(monkeypatch):
+    state = load_state()
+    events = []
+    monkeypatch.setattr(state, "render_hermes", lambda: "deployment")
+    monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
+    monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: (_ for _ in ()).throw(state.Exit(65, "Leftover legacy Deployment is not scale zero")))
+    monkeypatch.setattr(state, "apply_bytes", lambda _: events.append("apply"))
+    monkeypatch.setattr(state, "restore_snapshot", lambda ref: events.append("restore"))
+    monkeypatch.setattr(state, "smoke_evidence", lambda: events.append("smoke"))
+    with pytest.raises(state.Exit) as caught:
+        state.upgrade({}, owner())
+    assert caught.value.code == 65
+    assert events == []
+    assert state.DESTRUCTIVE_BOUNDARY_CROSSED is False
+
+
 def test_bootstrap_creates_record_and_snapshot(monkeypatch):
     state = load_state()
     events = []
