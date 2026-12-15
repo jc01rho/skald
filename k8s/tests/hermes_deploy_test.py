@@ -836,6 +836,7 @@ def test_automatic_upgrade_restore_is_ordered(monkeypatch):
     monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
     monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
     monkeypatch.setattr(state, "smoke_evidence", smoke)
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
     monkeypatch.setattr(state, "apply_bytes", lambda _: events.append("apply:hermes"))
     monkeypatch.setattr(state, "wait_rollout", lambda _: events.append("rollout:hermes"))
     monkeypatch.setattr(state, "restore_snapshot", lambda ref: events.append(f"restore:{ref}"))
@@ -854,6 +855,7 @@ def test_unknown_post_apply_failure_does_not_attempt_restore(monkeypatch):
     monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
     monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
     monkeypatch.setattr(state, "smoke_evidence", lambda: events.append("smoke:hermes") or {})
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
     monkeypatch.setattr(state, "apply_bytes", lambda _: (_ for _ in ()).throw(state.Exit(75, "RECOVERY_REQUIRED")))
     monkeypatch.setattr(state, "restore_snapshot", lambda *_: events.append("restore"))
     with pytest.raises(state.Exit) as caught:
