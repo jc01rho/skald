@@ -465,7 +465,7 @@ class IntegratedDocumentProcessor(BaseDocumentProcessor):
         
         content = self.create_functions_markdown(function_data)
         title = function_data.get('name', f"Function {function_id}")
-        url = f"http://spms.sparrow.me.kr/api/functions/{function_id}"
+        url = f"https://spms.sparrow.me.kr/api/functions/{function_id}"
         
         memo_data = self.create_memo_from_api_content(title, content, url, "functions", function_data)
         

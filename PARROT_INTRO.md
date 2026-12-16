@@ -34,13 +34,13 @@ Parrot: 제공된 문맥에 따른 '이슈 검출 규칙 집합'의 주요 내�
 
         📚 참고 자료
         [1] 이슈 검출 규칙 집합
-        🔗 http://spms.sparrow.me.kr/enterprise/information/1693
+        🔗 https://spms.sparrow.me.kr/enterprise/information/1693
         [4] 이슈 검출 규칙 집합 목록
-        🔗 http://spms.sparrow.me.kr/enterprise/information/1701
+        🔗 https://spms.sparrow.me.kr/enterprise/information/1701
         [6] 이슈 검출 규칙 집합 수정
-        🔗 http://spms.sparrow.me.kr/enterprise/functions/SVR-RULE-SET-U
+        🔗 https://spms.sparrow.me.kr/enterprise/functions/SVR-RULE-SET-U
         [7] 이슈 검출 규칙 집합 이름
-        🔗 http://spms.sparrow.me.kr/enterprise/information/1694
+        🔗 https://spms.sparrow.me.kr/enterprise/information/1694
 ```
 
 > **💡 팁**: 스레드에서는 대화 문맥이 유지되어 연관된 후속 질문이 가능합니다.
@@ -53,7 +53,7 @@ Parrot: 제공된 문맥에 따른 '이슈 검출 규칙 집합'의 주요 내�
 사용자: "검출 규칙 집합이 뭐야? 어디서 찾을 수 있어?"
 Parrot: 검출 규칙 집합은 SAST/DAST 분석에서 사용할 규칙들을 모아둔 것입니다.
         관련 문서는 SPMS의 다음 위치에서 확인할 수 있습니다:
-        🔗 http://spms.sparrow.me.kr/enterprise/information/1693
+        🔗 https://spms.sparrow.me.kr/enterprise/information/1693
 ```
 
 ### 🔍 스마트한 문서 검색
@@ -69,9 +69,9 @@ Parrot: 검출 규칙 집합은 SAST/DAST 분석에서 사용할 규칙들을 �
 ```
 📚 참고 자료
 [1] 이슈 검출 규칙 집합 목록
-🔗 http://spms.sparrow.me.kr/enterprise/information/1701
+🔗 https://spms.sparrow.me.kr/enterprise/information/1701
 [2] SAST 분석 가이드
-🔗 http://spms.sparrow.me.kr/enterprise/information/1205
+🔗 https://spms.sparrow.me.kr/enterprise/information/1205
 ```
 
 ---
