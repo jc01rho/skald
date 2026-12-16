@@ -10,7 +10,7 @@ metadata:
 spec:
   secretName: functional-spec-mcp-tls
   dnsNames:
-    - mcp.skald.sparrow.local
+    - mcp.skald.sparrow.me.kr
   issuerRef:
     name: sparrow-local-cluster-issuer
     kind: ClusterIssuer
@@ -29,7 +29,7 @@ spec:
   gatewayClassName: envoy-gateway-small-class
   listeners:
     - name: https
-      hostname: mcp.skald.sparrow.local
+      hostname: mcp.skald.sparrow.me.kr
       port: 443
       protocol: HTTPS
       tls:

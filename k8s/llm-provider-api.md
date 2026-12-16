@@ -862,7 +862,7 @@ OPENROUTER_MODEL=xiaomi/mimo-v2-flash:free # Optional, default
 ```http
 Authorization: Bearer {OPENROUTER_API_KEY}
 Content-Type: application/json
-HTTP-Referer: https://skald.sparrow.local
+HTTP-Referer: https://skald.sparrow.me.kr
 X-Title: Skald AI
 ```
 
@@ -926,7 +926,7 @@ async def call_openrouter(messages, temperature=0.7, max_tokens=4096, stream=Fal
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://skald.sparrow.local",
+        "HTTP-Referer": "https://skald.sparrow.me.kr",
         "X-Title": "Skald AI"
     }
 

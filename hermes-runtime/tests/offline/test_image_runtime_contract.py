@@ -143,7 +143,7 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     assert "bun install --frozen-lockfile" not in manifest
     assert "chown -R" not in manifest
     assert config.count("sparrow-function-spec:") == 1
-    assert "url: https://mcp.skald.sparrow.local/mcp" in config
+    assert "url: https://mcp.skald.sparrow.me.kr/mcp" in config
     assert "enabled: true" in config
     assert "command:" not in config
     assert "/opt/sparrow-function-spec" not in config
@@ -171,9 +171,9 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     assert "subPath: SOUL.md" in manifest
     assert "key: SOUL.md" in manifest
     configmap = (ROOT.parent / "k8s" / "hermes-gateway-configmap.yaml.example").read_text()
-    assert "http://spms.sparrow.local/enterprise/information/<id>" in configmap
+    assert "http://spms.sparrow.me.kr/enterprise/information/<id>" in configmap
     assert "/information/1337" in configmap
-    assert "http://spms.sparrow.local/enterprise/information/1337" in configmap
+    assert "http://spms.sparrow.me.kr/enterprise/information/1337" in configmap
 
 
 def test_docker_context_excludes_secret_bearing_local_state():

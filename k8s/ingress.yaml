@@ -17,11 +17,11 @@ metadata:
 spec:
   tls:
   - hosts:
-    - ui.skald.sparrow.local
-    - api.skald.sparrow.local
+    - ui.skald.sparrow.me.kr
+    - api.skald.sparrow.me.kr
     secretName: skald-tls-secret
   rules:
-  - host: ui.skald.sparrow.local
+  - host: ui.skald.sparrow.me.kr
     http:
       paths:
       - path: /
@@ -31,7 +31,7 @@ spec:
             name: ui-service
             port:
               number: 80
-  - host: api.skald.sparrow.local
+  - host: api.skald.sparrow.me.kr
     http:
       paths:
       - path: /

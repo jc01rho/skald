@@ -1129,7 +1129,7 @@ Kubernetes RBAC는 ConfigMap delete를 label/name prefix로 제한할 수 없으
 ## Functional spec HTTP MCP
 
 `functional-spec-mcp`는 stdio가 아닌 Streamable HTTP MCP endpoint를
-`https://mcp.skald.sparrow.local/mcp`에 제공합니다. 이는 일반 Skald NGINX
+`https://mcp.skald.sparrow.me.kr/mcp`에 제공합니다. 이는 일반 Skald NGINX
 Ingress와 분리된 `envoy-gateway-small-class` Gateway로 노출되며, MetalLB가
 전용 Gateway Service의 외부 IP를 할당합니다.
 

@@ -8,14 +8,14 @@ metadata:
     component: functional-spec-mcp
     environment: production
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: mcp.skald.sparrow.local
+    external-dns.alpha.kubernetes.io/hostname: mcp.skald.sparrow.me.kr
     external-dns.alpha.kubernetes.io/ttl: 30m
 spec:
   parentRefs:
     - name: functional-spec-mcp-gateway
       sectionName: https
   hostnames:
-    - mcp.skald.sparrow.local
+    - mcp.skald.sparrow.me.kr
   rules:
     - matches:
         - path:

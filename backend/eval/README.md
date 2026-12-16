@@ -12,7 +12,7 @@ From `backend/`:
 export SKALD_API_KEY=...   # project API key; never commit or echo it
 NODE_TLS_REJECT_UNAUTHORIZED=0 \
   npx ts-node src/scripts/evalGolden.ts \
-    --base-url https://ui.skald.sparrow.local/api/v1 \
+    --base-url https://ui.skald.sparrow.me.kr/api/v1 \
     --golden eval/golden.json \
     --out eval/after-YYYY-MM-DD.json \
     --limit 10 \

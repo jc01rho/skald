@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # Skald API 설정
 SKALD_API_KEY = os.getenv("SKALD_API_KEY", "")
-SKALD_BASE_URL = "https://api.skald.sparrow.local"
+SKALD_BASE_URL = "https://api.skald.sparrow.me.kr"
 
 
 class IntegratedDocumentProcessor(BaseDocumentProcessor):
@@ -465,7 +465,7 @@ class IntegratedDocumentProcessor(BaseDocumentProcessor):
         
         content = self.create_functions_markdown(function_data)
         title = function_data.get('name', f"Function {function_id}")
-        url = f"http://spms.sparrow.local/api/functions/{function_id}"
+        url = f"http://spms.sparrow.me.kr/api/functions/{function_id}"
         
         memo_data = self.create_memo_from_api_content(title, content, url, "functions", function_data)
         

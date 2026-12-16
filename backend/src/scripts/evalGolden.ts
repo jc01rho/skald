@@ -11,7 +11,7 @@
  *
  * Usage (from backend/):
  *   SKALD_API_KEY=... pnpm eval:golden -- \
- *     --base-url https://ui.skald.sparrow.local/api/v1 \
+ *     --base-url https://ui.skald.sparrow.me.kr/api/v1 \
  *     --golden eval/golden.json \
  *     --out eval/baseline-YYYY-MM-DD.json
  *
