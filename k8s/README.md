@@ -1129,7 +1129,7 @@ Kubernetes RBAC는 ConfigMap delete를 label/name prefix로 제한할 수 없으
 ## Functional spec HTTP MCP
 
 `functional-spec-mcp`는 stdio가 아닌 Streamable HTTP MCP endpoint를
-`https://mcp.skald.sparrow.me.kr/mcp`에 제공합니다. 이는 일반 Skald NGINX
+`https://mcp.skald.sparrow.local/mcp`에 제공합니다. 이는 일반 Skald NGINX
 Ingress와 분리된 `envoy-gateway-small-class` Gateway로 노출되며, MetalLB가
 전용 Gateway Service의 외부 IP를 할당합니다.
 
@@ -1155,35 +1155,6 @@ kubectl rollout status deployment/functional-spec-mcp -n skald
 `MCP_ALLOWED_ORIGINS` allowlist에 있어야 하며, client는 initialization 응답의
 `Mcp-Session-Id`를 모든 후속 요청에 유지해야 합니다.
 
-## 도메인 전환: `*.sparrow.local` → `*.sparrow.me.kr`
-
-매니페스트의 서비스 호스트(`ui.skald`, `api.skald`, `mcp.skald`)는 `*.sparrow.me.kr`이고
-인증서는 `sparrow-me-cluster-issuer`(ACME)가 발급합니다. Kubernetes 노드명
-(`ml.node.k8s.sparrow.local`, `devsecops.sparrow.local`)과 내부 CA issuer 이름은 실제
-노드 레이블·리소스 이름이므로 바꾸지 않습니다.
-
-`deploy.sh`는 `skald-ingress`, `functional-spec-mcp-gateway`, HTTPRoute를 `.me.kr` 호스트로
-교체하며 `.local` 호스트를 병행 유지하지 않습니다. 적용 즉시 `.local` 주소는 응답하지
-않으므로 다음 순서로 전환합니다.
-
-1. 남은 `.local` 클라이언트를 먼저 바꿉니다. 운영 `hermes-gateway-config`의 `SOUL.md`
-   SPMS 링크를 `hermes-gateway-configmap.yaml.example` 기준으로 갱신합니다. 운영 Hermes의
-   MCP 주소는 클러스터 내부 `http://functional-spec-mcp:8080/mcp`라 바꿀 필요가 없고,
-   외부 MCP 클라이언트는 `https://mcp.skald.sparrow.me.kr/mcp`로 바꿉니다.
-2. 공개 DNS 소유를 확인합니다. external-dns는 `--domain-filter=sparrow.me.kr`,
-   `--source=ingress`, `--source=gateway-httproute`, `--policy=upsert-only`로 동작하므로
-   이 매니페스트의 Ingress·HTTPRoute 호스트도 레코드 대상이 됩니다. 같은 호스트를 다른
-   Gateway(예: `gateways/sparrow-me-kr`)의 HTTPRoute가 이미 서비스하고 있다면 어느 쪽이
-   레코드를 가질지 먼저 정하고 다른 쪽 라우트를 정리합니다.
-3. `./deploy.sh -y`를 실행하고 `kubectl get certificate -n skald`에서 새 인증서가
-   `Ready=True`인지 확인합니다.
-4. 공개 DNS에 올라가는 호스트(`ui.skald`, `api.skald`, `mcp.skald`)는 인증 없이 열린
-   `/healthz`, `/mcp`를 포함하므로, 레코드가 사설 대역을 가리키는지 또는 접근 제한이
-   있는지 확인합니다.
-
-이미 적재된 메모의 `url` 필드에 남은 `.local` 링크는 이 전환에 포함되지 않습니다.
-일괄 갱신 또는 재수집 후 dedup은 별도 후속 작업입니다.
-
 ## 부록: 빠른 시작 스크립트
 
 전체 배포를 자동화하는 스크립트는 `deploy.sh` 파일을 참고하세요.
@@ -1195,3 +1166,11 @@ chmod +x deploy.sh
 ```
 
 이 가이드가 Skald 애플리케이션의 Kubernetes 배포에 도움이 되기를 바랍니다. 문제가 발생할 경우 트러블슈팅 섹션을 참고하거나 Kubernetes 공식 문서를 확인하세요.
+
+## 도메인 표기 범위 (중요)
+
+`*.sparrow.me.kr` 전환은 보내고 받는 소스(수집기·클라이언트·외부 연동 설정)에만 적용합니다.
+K8s 자원(이 디렉터리의 Ingress·Gateway·HTTPRoute·Certificate·issuer 참조)과 Kubernetes
+노드명(`*.node.k8s.sparrow.local`, `devsecops.sparrow.local`)은 바꾸지 않습니다.
+외부 도메인은 내부 서비스에 대한 DNS 대용으로만 쓰이며, 클러스터 매니페스트의 호스트·인증서
+이름은 `.sparrow.local` 기준을 유지합니다.

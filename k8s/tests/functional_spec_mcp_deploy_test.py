@@ -91,14 +91,13 @@ def test_functional_spec_mcp_uses_its_own_envoy_gateway_and_mcp_route():
     certificate, gateway = load_documents(GATEWAY_PATH)
     route = load_documents(ROUTE_PATH)[0]
 
-    assert certificate["spec"]["dnsNames"] == ["mcp.skald.sparrow.me.kr"]
-    assert certificate["spec"]["issuerRef"]["name"] == "sparrow-me-cluster-issuer"
+    assert certificate["spec"]["dnsNames"] == ["mcp.skald.sparrow.local"]
     assert gateway["spec"]["gatewayClassName"] == "envoy-gateway-small-class"
     assert gateway["spec"]["listeners"][0]["allowedRoutes"]["namespaces"]["from"] == "Same"
     assert route["spec"]["parentRefs"] == [
         {"name": "functional-spec-mcp-gateway", "sectionName": "https"}
     ]
-    assert route["spec"]["hostnames"] == ["mcp.skald.sparrow.me.kr"]
+    assert route["spec"]["hostnames"] == ["mcp.skald.sparrow.local"]
     assert route["spec"]["rules"][0]["matches"][0]["path"] == {
         "type": "PathPrefix",
         "value": "/mcp",

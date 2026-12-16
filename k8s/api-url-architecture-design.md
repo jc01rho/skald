@@ -28,7 +28,7 @@
 3. **ConfigMap**: `k8s/configmap.yaml`에 외부 접속용 API_URL이 이미 설정됨
 
     ```yaml
-    API_URL: 'https://api.skald.sparrow.me.kr'
+    API_URL: 'https://api.skald.sparrow.local'
     ```
 
 4. **API Service**: `k8s/api-service.yaml`에서 ClusterIP 서비스로 정의됨
@@ -124,10 +124,10 @@ export const domain = import.meta.env.VITE_API_HOST || LOCAL_URL
 
 ```
 [브라우저]
-  ↓ https://ui.skald.sparrow.me.kr/api/user/details
+  ↓ https://ui.skald.sparrow.local/api/user/details
   ↓
 [Ingress (NGINX)]
-  ↓ 라우팅: ui.skald.sparrow.me.kr → ui-service:80
+  ↓ 라우팅: ui.skald.sparrow.local → ui-service:80
   ↓
 [UI Pod - Nginx]
   ↓ 프록시: /api/* → http://api-service:8000/api/*
@@ -157,7 +157,7 @@ graph TB
 
     subgraph "ConfigMap Data"
         INTERNAL_URL[INTERNAL_API_URL: http://api-service:8000]
-        EXTERNAL_URL[API_URL: https://api.skald.sparrow.me.kr]
+        EXTERNAL_URL[API_URL: https://api.skald.sparrow.local]
     end
 
     ConfigMap --> INTERNAL_URL
@@ -244,7 +244,7 @@ kubectl port-forward -n skald svc/ui-service 8081:80
 
 ### 4. 브라우저에서 실제 API 호출 확인
 
-1. 브라우저에서 `https://ui.skald.sparrow.me.kr` 접속
+1. 브라우저에서 `https://ui.skald.sparrow.local` 접속
 2. 개발자 도구(F12) → Network 탭 열기
 3. API 요청이 `/api/...` 경로로 발생하는지 확인
 4. 응답 헤더에서 X-Forwarded-For 등 프록시 헤더 확인
