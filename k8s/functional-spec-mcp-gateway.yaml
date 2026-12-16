@@ -12,7 +12,7 @@ spec:
   dnsNames:
     - mcp.skald.sparrow.me.kr
   issuerRef:
-    name: sparrow-local-cluster-issuer
+    name: sparrow-me-cluster-issuer
     kind: ClusterIssuer
     group: cert-manager.io
 ---

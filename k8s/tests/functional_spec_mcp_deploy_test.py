@@ -92,6 +92,7 @@ def test_functional_spec_mcp_uses_its_own_envoy_gateway_and_mcp_route():
     route = load_documents(ROUTE_PATH)[0]
 
     assert certificate["spec"]["dnsNames"] == ["mcp.skald.sparrow.me.kr"]
+    assert certificate["spec"]["issuerRef"]["name"] == "sparrow-me-cluster-issuer"
     assert gateway["spec"]["gatewayClassName"] == "envoy-gateway-small-class"
     assert gateway["spec"]["listeners"][0]["allowedRoutes"]["namespaces"]["from"] == "Same"
     assert route["spec"]["parentRefs"] == [

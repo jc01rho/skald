@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated_at": "2026-11-01T11:57:30.570Z",
-  "base_url": "https://ui.skald.sparrow.me.kr/api/v1",
-  "endpoint": "https://ui.skald.sparrow.me.kr/api/v1/search",
+  "base_url": "https://ui.skald.sparrow.local/api/v1",
+  "endpoint": "https://ui.skald.sparrow.local/api/v1/search",
   "limit": 10,
   "config": {
     "concurrency": 1,
