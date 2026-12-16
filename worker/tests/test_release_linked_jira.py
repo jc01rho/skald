@@ -78,10 +78,10 @@ class TestJiraCommentFidelity:
         assert "2026-03-17" in content
 
     def test_caret_ranges_and_links_preserved(self):
-        issue = _issue_with_comments([_comment("1", "김다인", "* react: ^18.2.0 -> ^19.2.4 [TeamCity|https://teamcity.sparrow.local/build/1]")])
+        issue = _issue_with_comments([_comment("1", "김다인", "* react: ^18.2.0 -> ^19.2.4 [TeamCity|https://teamcity.sparrow.me.kr/build/1]")])
         _, content, _, _ = jira_issue_to_markdown(issue)
         assert "^18.2.0" in content and "^19.2.4" in content
-        assert "https://teamcity.sparrow.local/build/1" in content
+        assert "https://teamcity.sparrow.me.kr/build/1" in content
 
     def test_standard_components_fallback(self):
         issue = _issue_with_comments([])

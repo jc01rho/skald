@@ -11,17 +11,17 @@ metadata:
     component: ingress
   annotations:
     kubernetes.io/ingress.class: "nginx"
-    cert-manager.io/cluster-issuer: sparrow-local-cluster-issuer
+    cert-manager.io/cluster-issuer: sparrow-me-cluster-issuer
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/use-regex: "true"
 spec:
   tls:
   - hosts:
-    - ui.skald.sparrow.local
-    - api.skald.sparrow.local
+    - ui.skald.sparrow.me.kr
+    - api.skald.sparrow.me.kr
     secretName: skald-tls-secret
   rules:
-  - host: ui.skald.sparrow.local
+  - host: ui.skald.sparrow.me.kr
     http:
       paths:
       - path: /
@@ -31,7 +31,7 @@ spec:
             name: ui-service
             port:
               number: 80
-  - host: api.skald.sparrow.local
+  - host: api.skald.sparrow.me.kr
     http:
       paths:
       - path: /

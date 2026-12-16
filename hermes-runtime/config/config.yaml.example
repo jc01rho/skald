@@ -43,5 +43,5 @@ agent:
 
 mcp_servers:
   sparrow-function-spec:
-    url: https://mcp.skald.sparrow.local/mcp
+    url: https://mcp.skald.sparrow.me.kr/mcp
     enabled: true

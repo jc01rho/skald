@@ -16,7 +16,7 @@
 
 | 항목 | 값 |
 |------|-----|
-| Base URL | `https://api.skald.sparrow.local` |
+| Base URL | `https://api.skald.sparrow.me.kr` |
 | API Key 환경변수 | `SKALD_API_KEY` |
 | API Key 형식 | `sk_proj_xxxxxxxxx` |
 

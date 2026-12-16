@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 # Skald API 설정
 SKALD_API_KEY = os.getenv("SKALD_API_KEY", "")
-SKALD_BASE_URL = "https://api.skald.sparrow.local"
+SKALD_BASE_URL = "https://api.skald.sparrow.me.kr"
 SKALD_PROJECT_ID = "83dabf13-0c3e-41f0-8f6b-75a817cd1e25"  # Skald 프로젝트 ID
 
 # 기본 RAG 설정 (검색 품질 최적화)
@@ -231,14 +231,14 @@ def analyze_similar_issues_with_chat(new_issue_summary: str, similar_issues: lis
             "filter_value": "functions",
             "section_title": "## 관련 기능 명세",
             "fallback_msg": "관련 기능 명세가 없습니다.",
-            "url_template": "http://spms.sparrow.local/enterprise/functions/{id}",
+            "url_template": "https://spms.sparrow.me.kr/enterprise/functions/{id}",
             "id_pattern": r'([A-Z]+-[A-Z]+-\d+)'  # 예: SVR-LOGIN-002
         },
         {
             "filter_value": "troubleshoot",
             "section_title": "## 문제 해결 가이드",
             "fallback_msg": "문제 해결 가이드가 없습니다.",
-            "url_template": "http://spms.sparrow.local/enterprise/troubleshoots/{id}",
+            "url_template": "https://spms.sparrow.me.kr/enterprise/troubleshoots/{id}",
             "id_pattern": r'troubleshoots?[/\s#:-]*(\d+)|#(\d+)|(?:번호|ID)[:\s]*(\d+)'  # 숫자 ID
         }
     ]
