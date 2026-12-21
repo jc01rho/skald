@@ -1,0 +1,507 @@
+# 생성 파일: uv run deploy/parrot/make_configmap.py (직접 고치지 말 것)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: discord-search-mcp
+  namespace: skald
+  labels:
+    app: skald
+    component: hermes-gateway
+  annotations:
+    skald.io/source: productqualitymanaging/sparrow-discord-rag@3ef4929 mcp/
+    skald.io/content-sha256: 7e2ffe556fe0be6d
+data:
+  server.py: |
+    """Sparrow 디스코드 대화 검색 MCP 서버 (stdio, 읽기 전용).
+
+    도구
+      search_discord(query, channel?, limit?)   대화 검색 → 제목/채널/기간/원문 링크/발췌
+      get_discord_thread(ref, max_chars?)       검색 결과의 ref로 대화 전문 조회
+
+    백엔드 (DISCORD_MCP_BACKEND)
+      skald (기본)  Skald 디스코드 전용 프로젝트의 /api/v1/search, /api/v1/memo 호출
+                    SKALD_DISCORD_API_KEY, SKALD_DISCORD_PROJECT_ID, SKALD_DISCORD_BASE_URL
+      local        이 저장소의 로컬 인덱스(LanceDB+BM25)로 검색하고, 보여주는 텍스트는
+                    비밀값을 가린 data/memos/memos.jsonl 에서만 가져온다. 시험용(무거운 의존성 필요:
+                    저장소 루트 프로젝트 환경에서 실행).
+
+    Hermes 연결 예 (config.yaml)
+      mcp_servers:
+        discord-search:
+          command: uv
+          args: [run, --project, /path/sparrow-discord-rag/mcp, python, /path/sparrow-discord-rag/mcp/server.py]
+          env: {SKALD_DISCORD_API_KEY: ..., SKALD_DISCORD_PROJECT_ID: ...}
+    """
+    from __future__ import annotations
+
+    import json
+    import os
+    import re
+    import sys
+    from datetime import datetime
+    from functools import lru_cache
+    from pathlib import Path
+    from typing import Any
+
+    import anyio
+    from dotenv import load_dotenv
+    try:  # mcp 1.x
+        from mcp.server.fastmcp import FastMCP
+    except ImportError:  # mcp 2.x (Parrot 운영 이미지 Hermes 0.22.2): FastMCP → MCPServer 로 이름이 바뀜
+        from mcp.server.mcpserver import MCPServer as FastMCP
+
+    REPO = Path(__file__).resolve().parent.parent
+    load_dotenv(REPO / ".env")
+
+    BACKEND = os.getenv("DISCORD_MCP_BACKEND", "skald").lower()
+    MAX_DISTANCE = float(os.getenv("DISCORD_MCP_MAX_DISTANCE", "0"))  # 0 = 거르지 않음. Skald distance 는 같은 질문에도 흔들려서 기본은 끔
+    MULTI_QUERY = os.getenv("DISCORD_MCP_MULTI_QUERY", "1") == "1"
+    PER_THREAD = int(os.getenv("DISCORD_MCP_PER_THREAD", "0"))  # 스레드당 최대 결과 수. 0 = 제한 없음
+    RRF_K = 60
+    _PART = re.compile(r" \(\d+/\d+\)")
+
+
+    def thread_key(hit: dict) -> str:
+        """메모 제목 '[#채널] 스레드 제목 (2/12) — 첫 질문' → '[#채널] 스레드 제목' (같은 스레드의 나뉜 메모를 묶음)."""
+        title = (hit.get("memo_title") or "").split(" — ")[0]
+        return _PART.sub("", title).strip() or hit["memo_uuid"]
+
+
+    def diversify(hits: list[dict], limit: int) -> list[dict]:
+        """한 스레드의 메모가 결과를 독차지하지 않도록 스레드당 PER_THREAD 개까지만 남긴다."""
+        if PER_THREAD <= 0:
+            return hits[:limit]
+        out, count = [], {}
+        for x in hits:
+            k = thread_key(x)
+            if count.get(k, 0) >= PER_THREAD:
+                continue
+            count[k] = count.get(k, 0) + 1
+            out.append(x)
+            if len(out) >= limit:
+                break
+        return out
+
+    # 사내 줄임말·표기 사전은 aliases.yaml 하나로 관리한다 (메모 생성 build_memos.py 와 공유)
+    import aliases  # noqa: E402
+
+    _ISSUE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+    _ENDINGS = re.compile(
+        r"(했어|했지|했나|해야\s*해|해야|하면\s*돼|하면|할\s*수\s*있어|수\s*있어|있어|없어|돼|되나|되는|됐어|뭐야|뭐였어|뭐였지|"
+        r"알려줘|어떻게|어떤|어디서|어디|언제|왜|무슨|뭘|뭐|쓰면|써|그래|거|건|것)\??$")
+
+
+    def query_variants(q: str) -> list[str]:
+        """원문 + (이슈 번호를 뺀 질문) + (줄임말을 푼 질문) + (조사·어미를 줄인 핵심어). 중복 제거, 최대 4개."""
+        out = [q]
+        no_issue = _ISSUE.sub(" ", q)
+        no_issue = re.sub(r"\(\s*\)", " ", no_issue)
+        if no_issue.strip() != q.strip():
+            out.append(re.sub(r"\s+", " ", no_issue).strip())
+        expanded = aliases.expand_query(q)
+        if expanded != q:
+            out.append(expanded)
+        words = [w.strip("?,.!()'\"") for w in re.split(r"\s+", expanded)]
+        core = []
+        for w in words:
+            w = _ENDINGS.sub("", w)
+            w = re.sub(r"(은|는|이|가|을|를|에서|에|으로|로|와|과|도|만|의|랑|이랑)$", "", w) if len(w) > 2 else w
+            if len(w) >= 2:
+                core.append(w)
+        if core and " ".join(core) not in out:
+            out.append(" ".join(core))
+        seen, uniq = set(), []
+        for v in out:
+            if v and v not in seen:
+                seen.add(v)
+                uniq.append(v)
+        return uniq[:4]
+    EXCERPT_CHARS = 700
+    NOTICE = ("디스코드 대화 기록입니다. 공식 기능 명세가 아니며, 대화 시점의 의견·결정입니다. "
+              "질문과 직접 관련된 결과만 답변에 쓰고, 쓸 때는 '디스코드 대화'로 구분해 원문 링크(url)를 함께 제시하세요. "
+              "관련 있는 결과가 없으면 이 검색을 답변에서 전혀 언급하지 마세요(\"관련 없음\", \"찾지 못함\" 같은 문장도 쓰지 않음).")
+
+    mcp = FastMCP(
+        "sparrow-discord-search",
+        instructions=(
+            "Sparrow 사내 디스코드 채널·스레드 대화 기록을 검색한다. 결과는 공식 명세가 아니라 "
+            "사람들이 나눈 대화이므로, 답변에서 명세와 구분해 표시하고 원문 링크를 인용한다. "
+            "명세와 내용이 다르면 명세를 우선하고 차이를 알린다. 비밀번호·토큰은 '[... 가림 · 원문: 링크]'로 "
+            "가려져 있으니 값을 추측하지 말고 원문 링크를 안내한다."
+        ),
+    )
+
+
+    # ---------------------------------------------------------------- 공통
+    def _period(start: str | None, end: str | None) -> str:
+        def d(x):
+            try:
+                return datetime.fromisoformat(x).strftime("%Y-%m-%d %H:%M")
+            except (TypeError, ValueError):
+                return x or "?"
+        return f"{d(start)} ~ {d(end)}"
+
+
+    def _clip(text: str, n: int) -> str:
+        text = (text or "").strip()
+        return text if len(text) <= n else text[:n] + " …"
+
+
+    # ---------------------------------------------------------------- Skald 백엔드
+    class SkaldBackend:
+        def __init__(self) -> None:
+            import httpx
+
+            self.base = os.getenv("SKALD_DISCORD_BASE_URL", os.getenv("SKALD_BASE_URL",
+                                                                      "https://ui.skald.sparrow.local/api")).rstrip("/")
+            key = os.getenv("SKALD_DISCORD_API_KEY")
+            self.project = os.getenv("SKALD_DISCORD_PROJECT_ID")
+            if not key or not self.project:
+                raise RuntimeError("SKALD_DISCORD_API_KEY / SKALD_DISCORD_PROJECT_ID 가 필요합니다")
+            self.http = httpx.Client(timeout=float(os.getenv("SKALD_TIMEOUT_SECONDS", "120")),
+                                     verify=os.getenv("SKALD_VERIFY_TLS", "0") == "1", trust_env=False,
+                                     headers={"Authorization": f"Bearer {key}"})
+
+        @lru_cache(maxsize=512)
+        def _memo(self, memo_id: str, id_type: str = "memo_uuid") -> dict:
+            r = self.http.get(f"{self.base}/v1/memo/{memo_id}", params={"id_type": id_type}, timeout=20)
+            r.raise_for_status()
+            return r.json()
+
+        def _search_once(self, query: str, channel: str | None, n_chunks: int, extra_filter: dict | None = None) -> list[dict]:
+            body: dict[str, Any] = {"query": query, "limit": n_chunks, "project_id": self.project}
+            filters = []
+            if channel:
+                filters.append({"field": "tags", "operator": "in", "value": [channel], "filter_type": "native_field"})
+            if extra_filter:
+                filters.append(extra_filter)
+            if filters:
+                body["filters"] = filters
+            for attempt in range(3):
+                r = self.http.post(f"{self.base}/v1/search", json=body)
+                if r.status_code != 429:
+                    break
+                import time
+                time.sleep(2 * (attempt + 1))
+            r.raise_for_status()
+            hits, seen = [], set()
+            for x in r.json().get("results", []):
+                if x["memo_uuid"] in seen:
+                    continue
+                seen.add(x["memo_uuid"])
+                # 관련 없는 결과는 돌려주지 않는다(기본 꺼짐: Skald distance 가 같은 질문에도 흔들림).
+                if MAX_DISTANCE > 0 and x.get("distance") is not None and x["distance"] > MAX_DISTANCE:
+                    continue
+                hits.append(x)
+            return hits
+
+        def ranked_hits(self, query: str, channel: str | None, limit: int) -> list[dict]:
+            """질문 변형(원문 / 이슈 번호 제외 / 핵심어 / 줄임말 풀이)으로 동시에 검색하고 RRF 로 합친다."""
+            n_chunks = min(50, limit * 3)
+            variants = query_variants(query) if MULTI_QUERY else [query]
+            # 이슈 번호가 있으면: 그 번호를 언급한 메모(search_text 에 번호가 있는 메모)로 좁혀서도 검색한다.
+            # 질문의 이슈 번호 전용 스레드보다, 그 번호를 함께 논의한 다른 스레드(로드맵 등)에 답이 있는 경우가 있다.
+            issue_jobs = []
+            if MULTI_QUERY:
+                base_q = re.sub(r"\s+", " ", _ISSUE.sub(" ", query)).strip() or query
+                for key in list(dict.fromkeys(_ISSUE.findall(query)))[:2]:
+                    issue_jobs.append((base_q, {"field": "search_text", "operator": "contains", "value": key,
+                                                "filter_type": "custom_metadata"}))
+            if len(variants) == 1 and not issue_jobs:
+                return diversify(self._search_once(query, channel, n_chunks), limit)
+            from concurrent.futures import ThreadPoolExecutor
+
+            jobs = [(v, None) for v in variants] + issue_jobs
+            with ThreadPoolExecutor(len(jobs)) as ex:
+                lists = list(ex.map(lambda j: self._search_once(j[0], channel, n_chunks, j[1]), jobs))
+            weights = [1.0] + [0.8] * (len(variants) - 1) + [1.0] * len(issue_jobs)  # 원문·이슈 번호 검색에 가중치
+            score: dict[str, float] = {}
+            best: dict[str, dict] = {}
+            for w, hits in zip(weights, lists):
+                for rank, x in enumerate(hits):
+                    u = x["memo_uuid"]
+                    score[u] = score.get(u, 0.0) + w / (RRF_K + rank + 1)
+                    best.setdefault(u, x)
+            order = sorted(score, key=score.get, reverse=True)
+            return diversify([best[u] for u in order], limit)
+
+        def search(self, query: str, channel: str | None, limit: int) -> list[dict]:
+            hits = self.ranked_hits(query, channel, limit)
+
+            # 메타데이터(채널, 기간, 원문 링크)는 메모 조회가 필요하다. 병렬로 하고, 실패해도 결과는 돌려준다.
+            from concurrent.futures import ThreadPoolExecutor
+
+            def detail(x):
+                try:
+                    return self._memo(x["memo_uuid"])
+                except Exception:
+                    return {}
+
+            with ThreadPoolExecutor(max(1, len(hits))) as ex:
+                details = list(ex.map(detail, hits))
+            out = []
+            for x, m in zip(hits, details):
+                md = m.get("metadata") or {}
+                out.append({
+                    "ref": m.get("client_reference_id") or x["memo_uuid"],
+                    "title": x.get("memo_title") or m.get("title"),
+                    "channel": md.get("channel"),
+                    "thread": md.get("thread"),
+                    "period": _period(md.get("start"), md.get("end")),
+                    "url": md.get("source_url"),
+                    "excerpt": _clip(_strip_internal(x.get("chunk_content", "")), EXCERPT_CHARS),
+                    "summary": _clip(x.get("memo_summary") or "", 300) or None,
+                })
+            return out
+
+        def get(self, ref: str) -> dict | None:
+            id_type = "reference_id" if ref.startswith("discord:") else "memo_uuid"
+            try:
+                m = self._memo(ref, id_type)
+            except Exception:
+                return None
+            md = m.get("metadata") or {}
+            return {"ref": ref, "title": m.get("title"), "url": md.get("source_url"),
+                    "period": _period(md.get("start"), md.get("end")), "content": _strip_internal(m.get("content", ""))}
+
+
+    _INTERNAL_LINE = re.compile(r"^요약 재시도: \d+\n?", re.M)
+
+
+    def _strip_internal(text: str) -> str:
+        """메모 머리글의 내부용 줄(Skald 요약 오류 우회 '요약 재시도: N')을 사용자에게 보이지 않게 뺀다."""
+        return _INTERNAL_LINE.sub("", text or "")
+
+
+    # ---------------------------------------------------------------- 로컬 백엔드 (시험용)
+    class LocalBackend:
+        """로컬 하이브리드 인덱스로 검색 → 비밀값이 가려진 memos.jsonl 의 메모로 매핑해 돌려준다."""
+
+        def __init__(self) -> None:
+            sys.path.insert(0, str(REPO / "src"))
+            import search as local_search  # noqa: E402  (저장소 루트 환경 필요)
+
+            self._search = local_search.search
+            self.memos: dict[str, dict] = {}
+            self.by_thread: dict[str, list[dict]] = {}
+            self.by_channel: dict[str, list[dict]] = {}
+            for line in open(REPO / "data" / "memos" / "memos.jsonl", encoding="utf-8"):
+                m = json.loads(line)
+                self.memos[m["reference_id"]] = m
+                md = m["metadata"]
+                if md.get("thread_id"):
+                    self.by_thread.setdefault(md["thread_id"], []).append(m)
+                else:
+                    self.by_channel.setdefault(md.get("channel_id"), []).append(m)
+
+        @staticmethod
+        def _covering(cands: list[dict], t: str) -> dict | None:
+            if not cands:
+                return None
+            ts = datetime.fromisoformat(t)
+            for m in cands:
+                md = m["metadata"]
+                if datetime.fromisoformat(md["start"]).replace(second=0) <= ts.replace(second=0) \
+                        <= datetime.fromisoformat(md["end"]).replace(second=59):
+                    return m
+            return min(cands, key=lambda m: abs((datetime.fromisoformat(m["metadata"]["start"]) - ts).total_seconds()))
+
+        @staticmethod
+        def _excerpt(memo: dict, hit_start: str) -> str:
+            body = memo["content"].split("\n\n", 1)[-1]
+            stamp = datetime.fromisoformat(hit_start).strftime("[%Y-%m-%d %H:%M]")
+            i = body.find(stamp)
+            return _clip(body[max(0, i):] if i >= 0 else body, EXCERPT_CHARS)
+
+        def search(self, query: str, channel: str | None, limit: int) -> list[dict]:
+            out, seen = [], set()
+            for h in self._search(query, k=limit * 3, channel=channel):
+                if h["kind"] == "thread":
+                    memo = self._covering(self.by_thread.get(h["thread_id"], []), h["start"])
+                else:
+                    memo = self._covering(self.by_channel.get(h["channel_id"], []), h["start"])
+                if not memo or memo["reference_id"] in seen:
+                    continue  # 봇 알림 등 메모에서 제외된 대화
+                seen.add(memo["reference_id"])
+                md = memo["metadata"]
+                out.append({
+                    "ref": memo["reference_id"], "title": memo["title"], "channel": md["channel"],
+                    "thread": md.get("thread"), "period": _period(md["start"], md["end"]),
+                    "url": md["source_url"], "excerpt": self._excerpt(memo, h["start"]), "summary": None,
+                })
+                if len(out) >= limit:
+                    break
+            return out
+
+        def get(self, ref: str) -> dict | None:
+            m = self.memos.get(ref)
+            if not m:
+                return None
+            md = m["metadata"]
+            return {"ref": ref, "title": m["title"], "url": md["source_url"],
+                    "period": _period(md["start"], md["end"]), "content": _strip_internal(m["content"])}
+
+
+    @lru_cache(maxsize=1)
+    def backend():
+        return LocalBackend() if BACKEND == "local" else SkaldBackend()
+
+
+    # ---------------------------------------------------------------- 도구
+    @mcp.tool()
+    async def search_discord(query: str, channel: str | None = None, limit: int = 10) -> dict:
+        """Sparrow 사내 디스코드 대화(채널·스레드·포럼)를 검색한다.
+
+        사내에서 논의된 결정, 문의 답변, 장애 대응, 일정, 설정 방법 등을 찾을 때 쓴다.
+        결과는 공식 명세가 아닌 대화 기록이다. 각 결과의 url(디스코드 원문 링크)을 답변에 인용하고,
+        자세한 흐름이나 최종 결론이 필요하면 ref 로 get_discord_thread 를 호출해 전문을 읽는다.
+
+        Args:
+            query: 검색할 질문이나 키워드 (예: "팀시티 JDK 21 maven 이미지", "SPARROW-12259")
+            channel: 채널 이름 일부로 제한 (선택, 예: "플러그인-문의")
+            limit: 결과 개수 (1~15, 기본 10)
+        """
+        limit = max(1, min(int(limit), 15))
+        if not query or not query.strip():
+            return {"error": "query가 비어 있습니다"}
+        try:
+            # 백엔드는 동기 코드(httpx, LanceDB 등)라 이벤트 루프를 막지 않게 스레드에서 실행
+            results = await anyio.to_thread.run_sync(lambda: backend().search(query.strip()[:500], channel, limit))
+        except Exception as e:  # 백엔드 오류는 원인 유형만 돌려준다
+            return {"error": f"검색 실패: {type(e).__name__}", "results": []}
+        if not results:
+            return {"count": 0, "results": [],
+                    "notice": "관련 있는 디스코드 대화가 없습니다. 이 검색은 답변에서 언급하지 마세요."}
+        return {"notice": NOTICE, "count": len(results), "results": results}
+
+
+    @mcp.tool()
+    async def get_discord_thread(ref: str, max_chars: int = 12000) -> dict:
+        """search_discord 결과의 ref 로 디스코드 대화 전문을 가져온다.
+
+        대화는 시간순이며 "[YYYY-MM-DD HH:MM] 작성자: 내용" 형식이다. 결론은 뒤쪽에 있거나 중간에
+        바뀔 수 있으니 끝까지 읽고 답한다. 비밀값은 가려져 있다.
+
+        Args:
+            ref: search_discord 가 돌려준 ref (예: "discord:thread:1463783056434401352")
+            max_chars: 최대 글자 수 (기본 12000)
+        """
+        try:
+            m = await anyio.to_thread.run_sync(lambda: backend().get(ref.strip()))
+        except Exception as e:
+            return {"error": f"조회 실패: {type(e).__name__}"}
+        if not m:
+            return {"error": f"ref를 찾을 수 없습니다: {ref}"}
+        m["truncated"] = len(m["content"]) > max_chars
+        m["content"] = m["content"][: max(1000, int(max_chars))]
+        m["notice"] = NOTICE
+        return m
+
+
+    def _protect_stdout() -> None:
+        """stdio MCP는 stdout이 곧 프로토콜 채널이다. 모델 로딩 로그 등 다른 출력(파이썬 print, 네이티브
+        라이브러리의 fd 1 쓰기)이 섞이면 연결이 깨지므로, 진짜 stdout은 MCP 전용으로 떼어 두고
+        fd 1 은 stderr 로 돌린다."""
+        real = os.dup(1)
+        os.dup2(2, 1)
+        sys.stdout = os.fdopen(real, "w", encoding="utf-8", newline="\n", buffering=1)
+
+
+    if __name__ == "__main__":
+        if os.getenv("DISCORD_MCP_DEBUG_HANG"):
+            import faulthandler
+
+            faulthandler.dump_traceback_later(int(os.getenv("DISCORD_MCP_DEBUG_HANG")), repeat=True, file=sys.stderr)
+        _protect_stdout()
+        if BACKEND == "local":
+            # 무거운 네이티브 모듈(numpy/LanceDB/OpenVINO)은 메인 스레드에서 미리 로드한다.
+            # Windows에서 작업 스레드가 처음 import 하면 DLL 로딩 중 멈추는 문제가 있었다.
+            backend().search("warmup", None, 1)
+        mcp.run()  # stdio
+  aliases.py: |
+    """사내 용어·줄임말 사전 (aliases.yaml) 읽기와 매칭. 디스코드 MCP와 메모 생성(build_memos.py)이 함께 쓴다."""
+    from __future__ import annotations
+
+    import re
+    from functools import lru_cache
+    from pathlib import Path
+
+    import yaml
+
+    ALIASES_FILE = Path(__file__).resolve().parent / "aliases.yaml"
+    _PARTICLES = "은|는|이|가|을|를|에서|에|으로|로|도|의|과|와|만|이랑|랑"
+
+
+    @lru_cache(maxsize=1)
+    def groups() -> tuple[tuple[str, ...], ...]:
+        data = yaml.safe_load(ALIASES_FILE.read_text(encoding="utf-8")) or {}
+        return tuple(tuple(str(t) for t in g) for g in data.get("groups", []) if g)
+
+
+    @lru_cache(maxsize=256)
+    def _pattern(term: str) -> re.Pattern:
+        """단어 단위 매칭. 앞에 글자가 붙거나, 뒤에 조사가 아닌 글자가 붙으면 매칭하지 않는다."""
+        t = re.escape(term)
+        return re.compile(rf"(?<![가-힣A-Za-z0-9]){t}(?=$|[^가-힣A-Za-z0-9]|(?:{_PARTICLES})(?:$|[^가-힣A-Za-z0-9]))",
+                          re.I)
+
+
+    def contains(text: str, term: str) -> bool:
+        return bool(_pattern(term).search(text))
+
+
+    def related_terms(text: str) -> list[str]:
+        """text 에 묶음의 표현이 하나라도 있으면 그 묶음 전체를 돌려준다 (메모 search_text 용)."""
+        out: list[str] = []
+        for g in groups():
+            if any(contains(text, t) for t in g):
+                out += [t for t in g if t not in out]
+        return out
+
+
+    def expand_query(q: str) -> str:
+        """질문 속 줄임말·다른 표기를 정식 명칭으로 바꾼다 (MCP 질문 변형 용). 바뀐 게 없으면 원문 그대로."""
+        out = q
+        for g in groups():
+            canonical = g[0]
+            for t in sorted(g[1:], key=len, reverse=True):  # 긴 표현부터 (예: "Sparrow Enterprise" 먼저)
+                out = _pattern(t).sub(canonical, out)
+        return out
+  aliases.yaml: |
+    # 사내 용어 · 줄임말 사전 (디스코드 MCP와 메모 생성이 함께 사용)
+    #
+    # 한 줄 = 같은 뜻의 표현 묶음. 첫 번째가 정식 명칭이다.
+    #   - MCP(질문 쪽): 질문에 정식 명칭이 아닌 표현이 있으면, 정식 명칭으로 바꾼 질문도 함께 검색한다.
+    #   - 메모 생성(메모 쪽): 메모에 묶음의 표현이 하나라도 있으면 묶음 전체를 metadata.search_text 에 넣는다.
+    #
+    # 매칭 규칙: 단어 단위로만 찾는다. 앞뒤가 다른 글자로 이어지면 무시한다
+    #   (예: "클라"는 "클라우드"에서 걸리지 않음). 단, 뒤에 조사(은/는/이/가/을/를/에/에서/로/으로/도/의/과/와/만/랑/이랑)는 허용.
+    #
+    # 추가 방법: 묶음을 한 줄 추가하고 저장.
+    #   - MCP는 다음 실행부터 반영된다.
+    #   - 메모 쪽은 build_memos.py → sync_skald.py 로 반영한다(본문은 그대로라 PATCH만 일어남).
+
+    groups:
+      # 제품 · 서비스
+      - [엔터프라이즈, 엔프, Enterprise, Sparrow Enterprise]
+      - [온디맨드, 온디, On-Demand, OnDemand]
+      - [시큐어허브, SecureHub, 유통 플랫폼]
+      - [클라우드, Sparrow Cloud, SparrowCloud]
+      - [데이터웨어하우스, DW]
+      - [오픈소스, OSS]
+      # 사내 도구
+      - [티키테케, 티키, TikiTeke, tiki-teke]
+      - [와치타워, Watchtower]
+      - [캣타워, CatTower]
+      - [팀시티, TeamCity]
+      - [넥서스, Nexus]
+      # 기능 · 화면
+      - [작업 결과, 작결]
+      - [작업 프로파일, 작프]
+      - [이슈 검출 규칙, 이검규, 체커]
+      - [플러그인, 플그, plugin]
+      - [클라이언트, 클라]
+      - [인텔리제이, IntelliJ]
+      - [이클립스, Eclipse]
+      # 조직
+      - [컨설팅팀, 컨팀]
