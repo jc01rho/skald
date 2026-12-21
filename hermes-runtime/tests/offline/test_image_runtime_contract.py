@@ -145,7 +145,17 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     assert config.count("sparrow-function-spec:") == 1
     assert "url: https://mcp.skald.sparrow.local/mcp" in config
     assert "enabled: true" in config
-    assert "command:" not in config
+    # The functional-spec MCP stays HTTP-only; the only stdio server is the read-only Discord search MCP,
+    # which runs with Hermes' own frozen Python and code mounted from the discord-search-mcp ConfigMap.
+    functional_spec_block = config.split("sparrow-function-spec:", 1)[1].split("discord-search:", 1)[0]
+    assert "command:" not in functional_spec_block
+    assert config.count("command:") == 1
+    assert "discord-search:\n    command: /var/lib/hermes/hermes-agent/.venv/bin/python" in config
+    assert "- /opt/discord-search-mcp/server.py" in config
+    assert "SKALD_DISCORD_API_KEY: ${SKALD_DISCORD_API_KEY}" in config
+    assert "name: discord-search-mcp" in manifest
+    assert "mountPath: /opt/discord-search-mcp" in manifest
+    assert "key: SKALD_DISCORD_API_KEY" in manifest
     assert "/opt/sparrow-function-spec" not in config
     assert "platform_toolsets:\n  discord: []" in config
     assert "provider: skald-proxy" in config
@@ -163,7 +173,7 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     assert "name: DISCORD_HOME_CHANNEL_NAME" in manifest
     assert "key: DISCORD_HOME_CHANNEL_NAME" in manifest
     assert "DISCORD_ALLOW_ALL_USERS" in manifest
-    assert "skald.io/hermes-config-revision: 'functional-spec-http-v1'" in manifest
+    assert "skald.io/hermes-config-revision: 'functional-spec-http-v1-discord-search-v1'" in manifest
     assert 'allowed_channels: "*"' in config
     assert "slash_commands: false" in config
     assert "onboarding:\n  profile_build: off" in config
