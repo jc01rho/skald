@@ -21,6 +21,16 @@ from skald_worker.clients.skald import (
     get_skald_client,
     sha256_text,
 )
+from skald_worker.collectors.spms_change_history import (
+    latest_change_version,
+    list_change_versions,
+    normalize_input_information,
+    normalize_linked_issues,
+    render_input_information,
+    render_issue_comments,
+    render_linked_issues,
+    render_version_comments,
+)
 from skald_worker.config import settings
 from skald_worker.retry import with_retry
 from skald_worker.sync_state import SyncStateManager, get_sync_state_manager
@@ -75,6 +85,7 @@ FUNCTION_DETAIL_REQUIRED_FIELDS = frozenset(
         "system_permission",
     }
 )
+RETIRED_SPEC_STATUSES = frozenset({"deprecated", "unused", "archived"})
 PARSER_VERSION = "spms-canonical-v1"
 EXTRACTOR_VERSION = "spms-claims-v1"
 DISPLAY_LABEL_PATTERN = re.compile(r"화면에 표시될 때 레이블은\s*(.+?)(?:(?:으로|로)\s+표시됩니다)[.]?")
@@ -505,6 +516,20 @@ class DocsCollector:
             raise IncompleteSpmsDetailError("SPMS screen detail is not an object")
         return payload
 
+    async def _fetch_screen(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Fetch a screen, falling back to its list entry when SPMS cannot serve the detail.
+
+        SPMS answers 500 for the detail of some listed screens; failing on them would leave every
+        authoritative run incomplete and block lifecycle evidence for all other document types.
+        """
+        try:
+            return await self.fetch_screen_detail(item["id"])
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                raise
+            logger.warning("SPMS screen detail is unavailable; using its list entry", screen_id=item["id"])
+            return {**item, "url": None, "product": {"product_id": item.get("product")}}
+
     async def fetch_troubleshoot_detail(self, troubleshoot_id: int) -> dict[str, Any]:
         """Fetch troubleshoot detail from SPMS."""
         response = await self._request_with_retry("GET", f"/api/troubleshoots/{troubleshoot_id}")
@@ -569,6 +594,26 @@ class DocsCollector:
             created = item.get("date_created", "")
             updated = item.get("date_updated", "")
             url_path = f"/enterprise/troubleshoots/{item.get('id', '')}"
+        elif item_type == "screens":
+            title = item.get("name", "Untitled Screen")
+            doc_id = f"screen-{item.get('id', '')}"
+            category = item.get("type", "")
+            product_id = (item.get("product") or {}).get("product_id") or ""
+            component = ""
+            screen_lines = [f"- 상태: {item['status']}"] if item.get("status") else []
+            if item.get("url"):
+                screen_lines.append(f"- 화면 설계: {item['url']}")
+            usage = item.get("usage") or []
+            if usage:
+                screen_lines.append("\n### 사용하는 기능\n")
+                screen_lines.extend(
+                    f"- [{function['name']}](/enterprise/functions/{function['function_id']})" for function in usage
+                )
+            description = "\n".join(screen_lines)
+            author = ""
+            created = item.get("date_created") or ""
+            updated = item.get("date_updated", "")
+            url_path = ""
         else:
             title = "Untitled"
             doc_id = f"doc-{item.get('id', '')}"
@@ -603,8 +648,25 @@ class DocsCollector:
                     "product": item.get("product"),
                     "related_information": [relation.read_model() for relation in relations],
                     "relation_schema_version": 1,
+                    "input_information": normalize_input_information(item),
                 }
             )
+
+        if item_type in ("function", "functions", "information"):
+            metadata.update(
+                {
+                    "change_versions": list_change_versions(item),
+                    "latest_change_version": latest_change_version(item),
+                    "linked_issues": normalize_linked_issues(item),
+                }
+            )
+        else:
+            metadata["source_version"] = item.get("version") or None
+
+        if item_type == "screens":
+            # SPMS has no page per screen, so the design is the reference link. Several screens share one
+            # design frame while the backend keeps source_url unique per source, hence the fragment.
+            metadata["source_url"] = f"{item['url']}#{doc_id}" if item.get("url") else ""
 
         if item_type == "information":
             metadata["search_aliases"] = build_information_search_aliases(title, category, description)
@@ -618,7 +680,10 @@ class DocsCollector:
                 }
             )
 
-        if item_type in ("troubleshoot", "troubleshoots", "tech", "techs", "information") and product_id:
+        if (
+            item_type in ("troubleshoot", "troubleshoots", "tech", "techs", "information", "screens")
+            and product_id
+        ):
             metadata["product_id"] = product_id
 
         # Build markdown content
@@ -641,6 +706,8 @@ class DocsCollector:
             sections.append(f"| **Created** | {created} |")
         if updated:
             sections.append(f"| **Updated** | {updated} |")
+        if item.get("version"):
+            sections.append(f"| **Version** | {item['version']} |")
         sections.append("")
 
         # Content
@@ -655,6 +722,12 @@ class DocsCollector:
                 sections.append(f"- [{relation.title}](/information/{relation.information_spms_id})")
                 if relation.properties:
                     sections.append(f"  - 속성: {', '.join(relation.properties)}")
+            sections.extend(render_input_information(item))
+
+        if item_type in ("function", "functions", "information"):
+            sections.extend(render_version_comments(item))
+            sections.extend(render_issue_comments(item))
+            sections.extend(render_linked_issues(item))
 
         content = "\n".join(sections)
         return title, content, metadata
@@ -818,6 +891,8 @@ class DocsCollector:
             item = await self.fetch_information_detail(item_id)
         elif item_id and item_type in ("troubleshoot", "troubleshoots") and "issue_sum" not in item:
             item = await self.fetch_troubleshoot_detail(item_id)
+        elif item_id and item_type == "screens" and "url" not in item:
+            item = await self._fetch_screen(item)
 
         title, content, metadata = self.item_to_markdown(item, item_type)
         skald = get_skald_client()
@@ -847,6 +922,7 @@ class DocsCollector:
             "techs": f"/api/techs/{immutable_id}",
             "information": f"/api/information/{immutable_id}",
             "troubleshoots": f"/api/troubleshoots/{immutable_id}",
+            "screens": f"/api/screens/{immutable_id}",
         }
         path = detail_paths[endpoint_type]
         try:
@@ -855,7 +931,12 @@ class DocsCollector:
                 return "absent"
             response.raise_for_status()
             payload = response.json()
-            return "present" if str(payload.get("id")) == immutable_id else "error"
+            if str(payload.get("id")) != immutable_id:
+                return "error"
+            # SPMS keeps serving retired specs by ID; a draft is only being revised and must not be retired.
+            if endpoint_type in {"functions", "information"} and payload.get("status") in RETIRED_SPEC_STATUSES:
+                return "absent"
+            return "present"
         except (httpx.HTTPError, ValueError, TypeError):
             return "error"
 
@@ -885,8 +966,11 @@ class DocsCollector:
         """Fetch and identity-check the exact detail used for authoritative publication."""
         immutable_id = str(item.get("id", ""))
         locator = str(item.get("function_id") or immutable_id)
-        response = await self._request_with_retry("GET", f"/api/{endpoint_type}/{locator}")
-        detail = response.json()
+        if endpoint_type == "screens":
+            detail = await self._fetch_screen(item)
+        else:
+            response = await self._request_with_retry("GET", f"/api/{endpoint_type}/{locator}")
+            detail = response.json()
         if not isinstance(detail, dict) or str(detail.get("id", "")) != immutable_id:
             raise IncompleteSpmsDetailError("SPMS authoritative detail identity mismatch")
         if endpoint_type == "functions" and str(detail.get("function_id", "")) != locator:
@@ -924,7 +1008,7 @@ class DocsCollector:
                 "complete": False,
             }
             manager.update_reconciliation_manifest(source, manifest)
-        if endpoint_type not in {"functions", "techs", "information", "troubleshoots"}:
+        if endpoint_type not in {"functions", "techs", "information", "troubleshoots", "screens"}:
             raise ValueError(f"Unknown authoritative endpoint type: {endpoint_type}")
 
         seen: set[str] = set(manager.state.get_source(source).pending_snapshot)
@@ -991,11 +1075,18 @@ class DocsCollector:
         )
         lifecycle_evidence: list[SpecLifecycleEvidence] = []
         candidate_keys = set(candidates)
+
+        def memo_reference_id(source_key: str) -> str:
+            # Techs and troubleshoots are plain memos keyed by endpoint name, not canonical spec sources.
+            if endpoint_type in {"techs", "troubleshoots"}:
+                return self.build_reference_id({"id": source_key.rsplit(":", 1)[-1]}, endpoint_type)
+            return source_key
+
         source_state = manager.state.get_source(source)
         for source_key in sorted(prior_absence_keys - set(source_state.absence_evidence)):
             lifecycle_evidence.append(
                 SpecLifecycleEvidence(
-                    memo_reference_id=source_key,
+                    memo_reference_id=memo_reference_id(source_key),
                     observed_at=manifest["completed_at"],
                     absent=False,
                     reason="Present in complete authoritative SPMS snapshot",
@@ -1009,13 +1100,13 @@ class DocsCollector:
                 status = await self._exact_refetch_status(endpoint_type, source_key, evidence.get("locator"))
                 if status == "absent":
                     certificate = {
-                        "reference_id": source_key,
+                        "reference_id": memo_reference_id(source_key),
                         "outcome": "absent",
                         "checked_at": checked_at,
                         "run_id": run_id,
                     }
                     exact_refetch = SpecExactRefetchCertificate(
-                        reference_id=source_key,
+                        reference_id=memo_reference_id(source_key),
                         outcome="absent",
                         checked_at=checked_at,
                         run_id=run_id,
@@ -1033,7 +1124,7 @@ class DocsCollector:
                     )
             lifecycle_evidence.append(
                 SpecLifecycleEvidence(
-                    memo_reference_id=source_key,
+                    memo_reference_id=memo_reference_id(source_key),
                     observed_at=_rfc3339_millis(
                         datetime.fromisoformat(str(evidence["last_absent_at"]).replace("Z", "+00:00"))
                     ),
@@ -1058,7 +1149,7 @@ class DocsCollector:
         """Run terminal authoritative enumeration and submit its proof to Skald."""
         manager = state_manager or get_sync_state_manager()
         by_type = {}
-        for endpoint_type in ("functions", "techs", "information", "troubleshoots"):
+        for endpoint_type in ("functions", "techs", "information", "troubleshoots", "screens"):
             by_type[endpoint_type] = await self.sync_authoritative_endpoint(
                 endpoint_type,
                 state_manager=state_manager,
@@ -1270,7 +1361,7 @@ class DocsCollector:
         results: dict[str, dict[str, int]] = {}
         remaining = max_documents
 
-        for endpoint_type in ["functions", "techs", "information", "troubleshoots"]:
+        for endpoint_type in ["functions", "techs", "information", "troubleshoots", "screens"]:
             if remaining == 0:
                 results[endpoint_type] = {"processed": 0, "failed": 0, "skipped": 0}
                 continue

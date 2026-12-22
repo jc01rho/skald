@@ -50,7 +50,9 @@ See [k8s/README.md](k8s/README.md) for worker-only manifests and [../k8s/README.
 ## Runtime Behavior
 
 - Jira sync runs every `JIRA_POLL_INTERVAL_MINUTES` when `JIRA_ENABLED=true` and `JIRA_SERVER` is set.
-- Docs sync runs daily at `DOCS_SYNC_CRON_HOUR:DOCS_SYNC_CRON_MINUTE` and fetches documents updated within the last `DOCS_SYNC_DAYS` days when `DOCS_ENABLED=true` and `SPMS_BASE_URL` is set.
+- Docs sync runs daily at `DOCS_SYNC_CRON_HOUR:DOCS_SYNC_CRON_MINUTE` and fetches documents updated within the last `DOCS_SYNC_DAYS` days when `DOCS_ENABLED=true` and `SPMS_BASE_URL` is set. It collects functions, tech guides, information definitions, troubleshooting guides, and screens, in that order.
+- Function and information memos carry the SPMS change history: per-version comments, issue comments (without their authors), and linked Jira issues; functions also list their input definitions. The versions are available as `change_versions` and `latest_change_version` in the memo metadata, while `source_version` stays the raw CMS version field.
+- The authoritative docs sync retires functions and information definitions whose SPMS status is `deprecated`, `unused`, or `archived`, after the same two-run absence check as deleted ones. Drafts are kept.
 - Notion sync runs daily at `NOTION_SYNC_CRON_HOUR:NOTION_SYNC_CRON_MINUTE` when `NOTION_ENABLED=true`, `NOTION_TOKEN`, and `NOTION_ROOT_PAGE_ID` are all set.
 - Devcenter sync runs daily at `DEVCENTER_SYNC_CRON_HOUR:DEVCENTER_SYNC_CRON_MINUTE` when `DEVCENTER_ENABLED=true`, `DEVCENTER_BASE_URL`, `DEVCENTER_WEB_URL` (used to build the post links), and `DEVCENTER_ACCESS_KEY` are all set. It collects the product-project board posts of the projects whose product code is in `DEVCENTER_PRODUCT_CODES` (default `ENTERPRISE`), including their comments and authors.
 - The service listens on `HOST` / `PORT` and defaults to `0.0.0.0:8080`.

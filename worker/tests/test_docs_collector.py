@@ -142,6 +142,39 @@ class TestSpmsSync:
         assert request.source["immutable_source_id"] == "17"
         assert request.source["code"] == "SVR-17"
 
+    @pytest.mark.asyncio
+    async def test_sync_item_publishes_the_screen_detail_of_a_list_entry(self, collector):
+        detail = {
+            "id": 87,
+            "name": "제품 라이선스 상세 정보 조회",
+            "url": "https://design.test/file?node-id=1-2",
+            "type": "server",
+            "version": "2410.2",
+            "date_created": None,
+            "date_updated": "2024-10-15T08:33:01.128Z",
+            "status": "published",
+            "product": {"product_id": "sparrow"},
+            "usage": [{"function_id": "SVR-LICENSE-R", "name": "제품 라이선스 정보 조회"}],
+        }
+        skald = AsyncMock()
+
+        with (
+            patch.object(collector, "fetch_screen_detail", new_callable=AsyncMock, return_value=detail) as fetch,
+            patch("skald_worker.collectors.docs_collector.get_skald_client", return_value=skald),
+        ):
+            await collector.sync_item({"id": 87, "name": detail["name"], "product": "sparrow"}, "screens")
+
+        fetch.assert_awaited_once_with(87)
+        memo = skald.upsert_memo.await_args.kwargs
+        assert memo["reference_id"] == "spms:screens:87"
+        assert memo["title"] == "제품 라이선스 상세 정보 조회"
+        assert memo["metadata"]["source_version"] == "2410.2"
+        assert memo["metadata"]["product_id"] == "sparrow"
+        assert memo["metadata"]["source_url"] == "https://design.test/file?node-id=1-2#screen-87"
+        assert "| **Version** | 2410.2 |" in memo["content"]
+        assert "- 화면 설계: https://design.test/file?node-id=1-2" in memo["content"]
+        assert "- [제품 라이선스 정보 조회](/enterprise/functions/SVR-LICENSE-R)" in memo["content"]
+
     def test_null_information_relation_is_ignored(self, collector):
         item = {
             "id": 94,
@@ -221,7 +254,7 @@ class TestSpmsSync:
 
         assert calls == [("functions", 3), ("techs", 1)]
         assert result["total"] == {"processed": 3, "failed": 0, "skipped": 0}
-        assert list(result["by_type"]) == ["functions", "techs", "information", "troubleshoots"]
+        assert list(result["by_type"]) == ["functions", "techs", "information", "troubleshoots", "screens"]
 
     @pytest.mark.asyncio
     async def test_sync_all_failures_consume_global_budget(self, collector):

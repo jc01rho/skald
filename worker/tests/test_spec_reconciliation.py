@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from skald_worker.clients.skald import (
@@ -192,7 +193,8 @@ async def test_tombstone_observation_carries_two_runs_grace_and_exact_refetch_ce
     assert evidence.absence_proof.first_observed_at
     assert evidence.absence_proof.second_observed_at
     assert evidence.absence_proof.grace_deadline
-    assert evidence.exact_refetch.reference_id == "spms:tech:1"
+    assert evidence.memo_reference_id == "spms:techs:1"
+    assert evidence.exact_refetch.reference_id == "spms:techs:1"
     assert evidence.exact_refetch.outcome == "absent"
     assert len(evidence.exact_refetch.certificate_hash) == 64
 
@@ -238,7 +240,7 @@ async def test_authoritative_all_submits_repeatable_manifest_and_server_owned_li
             if endpoint == "techs"
             else [],
         }
-        for endpoint in ("functions", "techs", "information", "troubleshoots")
+        for endpoint in ("functions", "techs", "information", "troubleshoots", "screens")
     }
     collector.sync_authoritative_endpoint = AsyncMock(side_effect=lambda endpoint, **kwargs: manifests[endpoint])
     skald = MagicMock()
@@ -252,7 +254,7 @@ async def test_authoritative_all_submits_repeatable_manifest_and_server_owned_li
     second_request = skald.submit_spec_reconciliation_manifest.await_args_list[1].args[0]
     assert first_request.manifest_hash == second_request.manifest_hash
     assert first_request.run_id == second_request.run_id
-    assert first_request.count == 4
+    assert first_request.count == 5
     certificate = first_request.lifecycle_evidence[0].exact_refetch
     assert certificate is not None
     assert certificate.run_id == first_request.run_id
@@ -277,6 +279,35 @@ async def test_authoritative_all_submits_repeatable_manifest_and_server_owned_li
     assert proof["first_observed_at"] == "2026-07-28T10:00:00.123Z"
     assert proof["second_observed_at"] == "2026-07-30T12:59:59.987Z"
     assert proof["grace_deadline"] == "2026-07-30T10:00:00.123Z"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status_code", "complete"), [(500, True), (403, False)])
+async def test_screen_without_servable_detail_is_published_from_its_list_entry(tmp_path, status_code, complete):
+    """SPMS permanently answers 500 for some screens; they must not keep every run incomplete."""
+    listed = {"id": 814, "type": "server", "product": "sparrow", "name": "검색 기준 펼침", "version": "2408.1"}
+    collector = DocsCollector(base_url="https://spms.example.com", max_retries=1)
+    request = httpx.Request("GET", "https://spms.example.com/api/screens/814")
+    collector.fetch_screen_detail = AsyncMock(
+        side_effect=httpx.HTTPStatusError("failed", request=request, response=httpx.Response(status_code))
+    )
+    collector._fetch_authoritative_page = AsyncMock(side_effect=[[listed], []])
+    skald = MagicMock()
+    skald.upsert_memo = AsyncMock()
+
+    with patch("skald_worker.collectors.docs_collector.get_skald_client", return_value=skald):
+        manifest = await collector.sync_authoritative_endpoint(
+            "screens", state_manager=SyncStateManager(str(tmp_path / "state.json"))
+        )
+
+    assert manifest["complete"] is complete
+    if complete:
+        published = skald.upsert_memo.await_args.kwargs
+        assert published["reference_id"] == "spms:screens:814"
+        assert published["metadata"]["source_version"] == "2408.1"
+        assert published["metadata"]["product_id"] == "sparrow"
+    else:
+        skald.upsert_memo.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -317,6 +348,7 @@ async def test_manifest_submission_failure_marks_operational_run_failed_without_
         ("information", {"page": 2, "size": 50, "sort": "id", "status": "completed"}),
         ("techs", {"page": 2, "size": 50, "sort": "id"}),
         ("troubleshoots", {"page": 2, "size": 50, "sort": "id"}),
+        ("screens", {"page": 2, "size": 50, "sort": "id"}),
     ],
 )
 async def test_authoritative_pages_request_stable_id_order(endpoint_type, expected_params):
@@ -329,3 +361,29 @@ async def test_authoritative_pages_request_stable_id_order(endpoint_type, expect
         await collector._fetch_authoritative_page(endpoint_type, 2, 50)
 
     request.assert_awaited_once_with("GET", f"/api/{endpoint_type}", params=expected_params)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint_type", "status_code", "payload", "expected"),
+    [
+        ("functions", 404, {}, "absent"),
+        ("functions", 200, {"id": 17, "status": "completed"}, "present"),
+        ("functions", 200, {"id": 17, "status": "draft"}, "present"),
+        ("functions", 200, {"id": 17, "status": "deprecated"}, "absent"),
+        ("information", 200, {"id": 17, "status": "unused"}, "absent"),
+        ("information", 200, {"id": 17, "status": "archived"}, "absent"),
+        ("techs", 200, {"id": 17, "status": "archived"}, "present"),
+        ("functions", 200, {"id": 18, "status": "deprecated"}, "error"),
+        ("functions", 500, {}, "error"),
+    ],
+)
+async def test_exact_refetch_retires_only_specs_the_source_no_longer_maintains(
+    endpoint_type, status_code, payload, expected
+):
+    collector = DocsCollector(base_url="https://spms.example.com")
+    request = httpx.Request("GET", "https://spms.example.com")
+    collector._client = MagicMock(is_closed=False)
+    collector._client.request = AsyncMock(return_value=httpx.Response(status_code, json=payload, request=request))
+
+    assert await collector._exact_refetch_status(endpoint_type, "spms:function:17", "SVR-17") == expected

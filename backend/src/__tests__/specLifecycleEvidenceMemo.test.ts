@@ -1,6 +1,6 @@
 import { SpecPromotionState, SpecPromotionStatus } from '@/entities/SpecPromotionState'
 import { SpecReconciliationRun } from '@/entities/SpecReconciliationRun'
-import { SpecLifecycleService } from '@/services/specLifecycleService'
+import { exactRefetchCertificateHash, SpecLifecycleService } from '@/services/specLifecycleService'
 import type { Project } from '@/entities/Project'
 
 const project = { uuid: '11111111-1111-4111-8111-111111111111' } as Project
@@ -15,8 +15,9 @@ const memoReferenceMemos: Record<string, { uuid: string; client_reference_id: st
     'spms:information:1247': { uuid: 'memo-information-1247', client_reference_id: 'spms:information:1247' },
 }
 
-function serviceWithMemoLookup() {
+function serviceWithMemoLookup(priorAbsences: Array<{ run_id: string; observed_at: Date }> = []) {
     const execute = jest.fn().mockImplementation((sql: string, params: unknown[] = []) => {
+        if (sql.includes('SELECT run_id, observed_at')) return Promise.resolve(priorAbsences)
         if (!sql.includes('FROM skald_memo')) return Promise.resolve([])
         const referenceId = String(params[1])
         const matches = new Map<string, string>()
@@ -109,6 +110,37 @@ describe('reconciliation lifecycle evidence memo resolution', () => {
         for (const call of execute.mock.calls) {
             expect(call[3]).toBe(TRANSACTION)
         }
+    })
+
+    it.each([
+        ['tombstoned', true, true],
+        ['quarantined', true, false],
+        ['present', false, false],
+    ])('drives the memo archive flag from the %s disposition', async (disposition, absent, refetched) => {
+        const { service, execute } = serviceWithMemoLookup([
+            { run_id: 'run-0', observed_at: new Date('2026-09-21T06:30:00.000Z') },
+        ])
+        const input = manifest('spms:function:1247')
+        const checkedAt = input.completed_at
+        const evidence = {
+            ...input.lifecycle_evidence[0],
+            absent,
+            exact_refetch: refetched
+                ? {
+                      reference_id: 'spms:function:1247',
+                      outcome: 'absent' as const,
+                      checked_at: checkedAt,
+                      run_id: input.run_id,
+                      certificate_hash: exactRefetchCertificateHash('spms:function:1247', checkedAt, input.run_id),
+                  }
+                : null,
+        }
+
+        await service.submitManifest(project, { ...input, lifecycle_evidence: [evidence] })
+
+        const update = execute.mock.calls.find(([sql]) => String(sql).includes('UPDATE skald_memo'))
+        expect(update?.[0]).toMatch(/archived = CASE .*'tombstoned' THEN true .*'present' THEN false ELSE archived END/)
+        expect(update?.[1][0]).toBe(disposition)
     })
 
     it('keeps rejecting evidence for specs with no projected memo', async () => {

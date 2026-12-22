@@ -9,6 +9,7 @@ import { SpecClaim } from '@/entities/SpecClaim'
 import { SpecRevision } from '@/entities/SpecRevision'
 import { SpecSource } from '@/entities/SpecSource'
 import { SpecTraversalSnapshot } from '@/entities/SpecTraversalSnapshot'
+import { sendMemoForAsyncProcessing, shouldEnqueueMemoProcessing } from '@/lib/createMemoUtils'
 import { logger } from '@/lib/logger'
 import { SpecAnnotationService } from '@/services/specAnnotationService'
 
@@ -146,6 +147,23 @@ export function canonicalJson(value: unknown): string {
             .join(',')}}`
     }
     throw new SpecRevisionError('INVALID_CANONICAL_JSON', 'Value is not JSON compatible', 400)
+}
+
+// Bookkeeping fields that change on every CMS save and say nothing about the spec itself.
+const DIFF_IGNORED_FIELDS = new Set(['date_updated', 'user_updated'])
+
+export interface SpecFieldChange {
+    field: string
+    before: unknown
+    after: unknown
+}
+
+export function diffCanonicalPayload(before: Record<string, unknown>, after: Record<string, unknown>): SpecFieldChange[] {
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+        .filter((field) => !DIFF_IGNORED_FIELDS.has(field))
+        .sort(compareUnicode)
+        .map((field) => ({ field, before: before[field] ?? null, after: after[field] ?? null }))
+        .filter((change) => canonicalJson(change.before) !== canonicalJson(change.after))
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex')
@@ -356,6 +374,7 @@ export class SpecRevisionService {
         const projectId = input.project_id
         const em = this.rootEm.fork({ clear: true, useContext: false, disableContextResolution: true, keepTransactionContext: false })
         let annotationSourceToResync: string | null = null
+        let memoToProcess: Memo | null = null
         const receipt = await (async () => {
             await em.begin()
             try {
@@ -445,7 +464,14 @@ export class SpecRevisionService {
                 })
                 em.persist(memo)
                 createdMemo = true
+                memoToProcess = memo
             } else {
+                if (shouldEnqueueMemoProcessing(memo.content_hash, input.revision.content_hash)) {
+                    // Search chunks are derived from the content; 'received' also lets the stuck-memo
+                    // sweeper re-publish the memo if the post-commit enqueue below fails.
+                    memo.processing_status = 'received'
+                    memoToProcess = memo
+                }
                 memo.updated_at = now
                 memo.title = input.memo.title
                 memo.content_length = input.memo.content.length
@@ -650,6 +676,16 @@ export class SpecRevisionService {
         if (persisted.length !== 1) {
             throw new SpecRevisionError('PUBLICATION_NOT_PERSISTED', 'Canonical revision was not persisted', 503)
         }
+        if (memoToProcess) {
+            try {
+                await sendMemoForAsyncProcessing(memoToProcess)
+            } catch (error) {
+                logger.error(
+                    { err: error, memoUuid: receipt.memo_uuid },
+                    'Failed to enqueue spec memo for processing; the stuck-memo sweeper will retry'
+                )
+            }
+        }
         if (annotationSourceToResync) {
             try {
                 await new SpecAnnotationService(this.rootEm.fork()).syncProjectionForSource(project, annotationSourceToResync)
@@ -812,6 +848,77 @@ export class SpecRevisionService {
             })
         }
         return { ...candidates[0], match_precedence: best }
+    }
+
+    async revisions(
+        project: Project,
+        locator: string,
+        limit: number,
+        before?: number,
+        em: EntityManager = this.rootEm
+    ) {
+        const source = await this.exact(project, locator, em)
+        const rows = await em.getConnection().execute<any[]>(
+            `SELECT r.uuid AS revision_id, r.revision_number, r.title, r.created_at, r.content_hash,
+                    r.metadata->>'_source_revision' AS source_revision,
+                    r.metadata->>'_source_updated_at' AS source_updated_at,
+                    r.metadata->>'source_version' AS source_version,
+                    r.metadata->>'latest_change_version' AS latest_change_version
+             FROM skald_spec_revision r
+             WHERE r.project_id = ? AND r.source_id = ?${before === undefined ? '' : ' AND r.revision_number < ?'}
+             ORDER BY r.revision_number DESC
+             LIMIT ?`,
+            [project.uuid, source.uuid, ...(before === undefined ? [] : [before]), limit + 1]
+        )
+        return {
+            spec_id: source.spec_id,
+            title: source.title,
+            active_revision_id: source.revision_id,
+            revisions: rows
+                .slice(0, limit)
+                .map((row) => ({ ...row, is_active: row.revision_id === source.revision_id })),
+            complete: rows.length <= limit,
+        }
+    }
+
+    async compareRevisions(
+        project: Project,
+        locator: string,
+        from?: number,
+        to?: number,
+        em: EntityManager = this.rootEm
+    ) {
+        const source = await this.exact(project, locator, em)
+        const find = async (condition: string, revisionNumber: number) => {
+            const [row] = await em.getConnection().execute<any[]>(
+                `SELECT r.uuid AS revision_id, r.revision_number, r.created_at, r.content, r.metadata
+                 FROM skald_spec_revision r
+                 WHERE r.project_id = ? AND r.source_id = ? AND r.revision_number ${condition} ?
+                 ORDER BY r.revision_number DESC
+                 LIMIT 1`,
+                [project.uuid, source.uuid, revisionNumber]
+            )
+            if (!row) throw new SpecRevisionError('REVISION_NOT_FOUND', 'Spec revision not found', 404)
+            return row
+        }
+        const after = await find('=', to ?? source.revision_number)
+        const before = from === undefined ? await find('<', after.revision_number) : await find('=', from)
+        const summary = (row: any) => ({
+            revision_id: row.revision_id,
+            revision_number: row.revision_number,
+            created_at: row.created_at,
+            source_updated_at: row.metadata._source_updated_at ?? null,
+        })
+        return {
+            spec_id: source.spec_id,
+            title: source.title,
+            from: summary(before),
+            to: summary(after),
+            changed_fields: diffCanonicalPayload(before.metadata._canonical_payload, after.metadata._canonical_payload),
+            content_changed: before.content !== after.content,
+            before_content: before.content,
+            after_content: after.content,
+        }
     }
 
     async relations(project: Project, locator: string, direction: 'outgoing' | 'incoming', em: EntityManager = this.rootEm) {

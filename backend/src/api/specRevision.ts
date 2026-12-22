@@ -85,6 +85,12 @@ const ProjectQuery = z.object({ project_id: z.string().uuid().optional() })
 const ScopeKey = z.string().min(1).max(512).default('spms:all')
 const CapabilitiesQuery = ProjectQuery.extend({ scope_key: ScopeKey })
 const ExactQuery = ProjectQuery.extend({ scope_key: ScopeKey, locator: z.string().min(1).max(1024) })
+const RevisionNumber = z.coerce.number().int().min(1)
+const RevisionsQuery = ExactQuery.extend({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    before: RevisionNumber.optional(),
+})
+const CompareQuery = ExactQuery.extend({ from: RevisionNumber.optional(), to: RevisionNumber.optional() })
 const GraphQuery = ExactQuery.extend({ limit: z.coerce.number().int().min(1).max(500).default(100) })
 const TraverseRequest = z.object({
     project_id: z.string().uuid().optional(),
@@ -231,6 +237,30 @@ specRevisionRouter.get('/specs/exact', requireSpecScope(), async (req, res) => {
     try {
         const project = await projectFor(req, parsed.data.project_id)
         return res.json(await new SpecRevisionService(DI.em).exact(project, parsed.data.locator))
+    } catch (error) {
+        return sendError(res, error)
+    }
+})
+
+specRevisionRouter.get('/specs/revisions', requireSpecScope(), async (req, res) => {
+    const parsed = RevisionsQuery.safeParse(req.query)
+    if (!parsed.success) return validationError(res, parsed.error)
+    try {
+        const project = await projectFor(req, parsed.data.project_id)
+        const { locator, limit, before } = parsed.data
+        return res.json(await new SpecRevisionService(DI.em).revisions(project, locator, limit, before))
+    } catch (error) {
+        return sendError(res, error)
+    }
+})
+
+specRevisionRouter.get('/specs/revisions/compare', requireSpecScope(), async (req, res) => {
+    const parsed = CompareQuery.safeParse(req.query)
+    if (!parsed.success) return validationError(res, parsed.error)
+    try {
+        const project = await projectFor(req, parsed.data.project_id)
+        const { locator, from, to } = parsed.data
+        return res.json(await new SpecRevisionService(DI.em).compareRevisions(project, locator, from, to))
     } catch (error) {
         return sendError(res, error)
     }

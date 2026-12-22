@@ -84,6 +84,8 @@ describe('spec capability promotion gate', () => {
 
     it.each([
         ['get', '/specs/exact?locator=spec:one', undefined, 'exact', {}],
+        ['get', '/specs/revisions?locator=spec:one', undefined, 'revisions', { revisions: [] }],
+        ['get', '/specs/revisions/compare?locator=spec:one', undefined, 'compareRevisions', { changed_fields: [] }],
         ['get', '/specs/outgoing?locator=spec:one', undefined, 'relations', []],
         ['get', '/specs/incoming?locator=spec:one', undefined, 'relations', []],
         ['post', '/specs/traverse', { locator: 'spec:one' }, 'traverse', { nodes: [] }],
@@ -97,6 +99,28 @@ describe('spec capability promotion gate', () => {
 
         expect(response.status).toBe(200)
         expect(findOne).not.toHaveBeenCalled()
+    })
+
+    it('passes the parsed revision bounds to the service', async () => {
+        const revisions = jest.spyOn(SpecRevisionService.prototype, 'revisions').mockResolvedValue({} as never)
+        const compare = jest.spyOn(SpecRevisionService.prototype, 'compareRevisions').mockResolvedValue({} as never)
+
+        await request(app()).get('/specs/revisions?locator=spec:one&before=7')
+        await request(app()).get('/specs/revisions/compare?locator=spec:one&from=2&to=5')
+
+        expect(revisions).toHaveBeenCalledWith(project, 'spec:one', 50, 7)
+        expect(compare).toHaveBeenCalledWith(project, 'spec:one', 2, 5)
+    })
+
+    it.each([
+        '/specs/revisions?locator=spec:one&limit=201',
+        '/specs/revisions?locator=spec:one&before=0',
+        '/specs/revisions/compare?locator=spec:one&from=first',
+        '/specs/revisions/compare?from=1&to=2',
+    ])('rejects invalid revision parameters in %s', async (path) => {
+        const response = await request(app()).get(path)
+
+        expect(response.status).toBe(400)
     })
 
     it.each([

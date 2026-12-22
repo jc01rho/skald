@@ -403,9 +403,14 @@ export class SpecLifecycleService {
                     first_absence_run_id: firstAbsence?.run_id || null,
                     first_absence_observed_at: firstAbsence ? new Date(firstAbsence.observed_at).toISOString() : null,
                 }
+                // A retired spec is archived so exact lookups report it as such; a spec seen again is restored.
                 await em.getConnection().execute(
-                    `UPDATE skald_memo SET metadata = ?::jsonb, updated_at = ? WHERE project_id = ? AND uuid = ?`,
+                    `UPDATE skald_memo
+                        SET archived = CASE ?::text WHEN 'tombstoned' THEN true WHEN 'present' THEN false ELSE archived END,
+                            metadata = ?::jsonb, updated_at = ?
+                      WHERE project_id = ? AND uuid = ?`,
                     [
+                        disposition,
                         JSON.stringify({
                             ...metadata,
                             spec_lifecycle: {
