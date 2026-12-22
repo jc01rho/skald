@@ -27,31 +27,28 @@ def load_smoke():
     return module
 
 
-def valid_smoke_profile(owner="hermes"):
-    profile = {
+def valid_smoke_profile():
+    return {
         "schema_version": 1,
         "guild_id": "12345678901234567",
         "channel_id": "22345678901234567",
         "operator_user_ids": ["32345678901234567"],
         "owner_bot_user_id": "42345678901234567",
-        "probe_template": "probe {correlation_id} owner={owner}",
+        "probe_template": "probe {correlation_id} owner={owner} spec={functional_spec_id}",
+        "functional_spec_id": "sparrow-function-spec",
         "required_response_substrings": ["result {correlation_id}"],
         "forbidden_response_substrings": ["error"],
     }
-    if owner == "hermes":
-        profile["functional_spec_id"] = "sparrow-function-spec"
-        profile["probe_template"] += " spec={functional_spec_id}"
-    return profile
 
 
-def run_invalid_smoke_profile(tmp_path, profile, owner="hermes", extra_args=()):
+def run_invalid_smoke_profile(tmp_path, profile, extra_args=()):
     profile_path = tmp_path / "profile.json"
     profile_path.write_text(json.dumps(profile))
     command = [
         "python3",
         str(SMOKE_PATH),
         "--owner",
-        owner,
+        "hermes",
         "--token-fd",
         "999999",
         "--profile",
@@ -343,10 +340,9 @@ def run_real_cli_handoff_harness(tmp_path, *, verifier_fails=False):
         "workflow_run": {"id": 7, "head_sha": head_sha},
     }
     owner_record = {
-        "schema_version": 1, "namespace": "skald", "active_owner": "legacy", "generation": 1,
-        "legacy_snapshot_ref": "configmap://skald/skald-discord-legacy-" + "d" * 16,
-        "hermes_verified_snapshot_ref": None, "verified_at": "2026-07-30T00:00:00Z",
-        "verified_by": "test", "smoke": {},
+        "schema_version": 1, "namespace": "skald", "active_owner": "hermes", "generation": 1,
+        "hermes_verified_snapshot_ref": "configmap://skald/skald-hermes-verified-" + "d" * 16,
+        "verified_at": "2026-07-30T00:00:00Z", "verified_by": "test", "smoke": {},
     }
     (tmp_path / "ghcr-fixture.json").write_text(json.dumps({"digest": digest, "schemaVersion": 2}))
     owner = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "skald-discord-owner-state", "namespace": "skald"}, "data": {"owner.json": json.dumps(owner_record, sort_keys=True, separators=(",", ":"))}}
@@ -431,7 +427,7 @@ def test_env_file_cannot_override_internal_captures_or_handoff_hash(tmp_path, ke
     assert "candidate verification failed" not in completed.stdout + completed.stderr
 
 
-@pytest.mark.parametrize("mode", ["cutover", "upgrade"])
+@pytest.mark.parametrize("mode", ["upgrade", "bootstrap"])
 def test_explicit_candidate_modes_require_image_receipt_pair_before_verifier_or_kubernetes(tmp_path, mode):
     completed = run_deploy_with_env_file(
         tmp_path,
@@ -445,12 +441,13 @@ def test_explicit_candidate_modes_require_image_receipt_pair_before_verifier_or_
     assert "사전 요구사항 확인 중" not in output
 
 
-def test_rollback_rejects_candidate_pair_before_verifier_or_kubernetes(tmp_path):
+@pytest.mark.parametrize("mode", ["cutover", "rollback"])
+def test_removed_deploy_modes_are_rejected_before_verifier_or_kubernetes(tmp_path, mode):
     completed = run_deploy_with_env_file(
         tmp_path,
         "",
         {
-            "HERMES_DEPLOY_MODE": "rollback",
+            "HERMES_DEPLOY_MODE": mode,
             "HERMES_DEPLOY_IDENTITY": "user:alice",
             "HERMES_IMAGE": "ghcr.io/jc01rho/hermes-gateway@sha256:" + "a" * 64,
             "HERMES_CI_RECEIPT_FILE": str(tmp_path / "receipt.json"),
@@ -458,7 +455,7 @@ def test_rollback_rejects_candidate_pair_before_verifier_or_kubernetes(tmp_path)
     )
     assert completed.returncode == 64
     output = completed.stdout + completed.stderr
-    assert "rollback rejects HERMES_IMAGE and HERMES_CI_RECEIPT_FILE" in output
+    assert "HERMES_DEPLOY_MODE must be unset, upgrade, or bootstrap" in output
     assert "hermes/deploy_state.py" not in output
     assert "사전 요구사항 확인 중" not in output
 
@@ -517,7 +514,7 @@ def test_operator_identity_preflight_checks_required_and_prohibited_permissions(
             payload = {"status": {"userInfo": {"username": "alice", "groups": ["hermes-deploy-operators"]}}}
             return SimpleNamespace(returncode=0, stdout=json.dumps(payload).encode(), stderr=b"")
         if command[command.index("--request-timeout") + 2 : command.index("--request-timeout") + 5] == ["get", "configmap", state.OWNER_CONFIGMAP]:
-            owner_record = {"legacy_snapshot_ref": "configmap://skald/skald-discord-legacy-0123456789abcdef", "hermes_verified_snapshot_ref": None}
+            owner_record = {"legacy_snapshot_ref": "configmap://skald/skald-discord-legacy-0123456789abcdef", "hermes_verified_snapshot_ref": "configmap://skald/skald-hermes-verified-fedcba9876543210"}
             return SimpleNamespace(returncode=0, stdout=json.dumps({"data": {state.OWNER_KEY: json.dumps(owner_record)}}).encode(), stderr=b"")
         verb = command[command.index("can-i") + 1]
         target = command[command.index("can-i") + 2]
@@ -537,9 +534,16 @@ def test_operator_identity_preflight_checks_required_and_prohibited_permissions(
     assert any("leases.coordination.k8s.io/skald-discord-deploy-operation" in call for call in permission_calls)
     assert any(any("hermes-gateway" in part for part in call) for call in permission_calls)
     assert any(any("discord-bot" in part for part in call) for call in permission_calls)
-    assert any(any("http:discord-bot-service:3000" in part for part in call) and "--subresource" in call for call in permission_calls)
+    assert not any(("patch" in call or "watch" in call) and any("discord-bot" in part for part in call) for call in permission_calls)
+    def verb_target(call):
+        index = call.index("can-i")
+        return call[index + 1], call[index + 2]
+    assert not any(verb in ("get", "create", "patch") and target.split("/")[0] == "services" for verb, target in (verb_target(call) for call in permission_calls))
+    assert not any("--subresource" in call for call in permission_calls)
     assert any("deletecollection" in call and "secrets" in call for call in permission_calls)
-    assert any("delete" in call and any("skald-discord-legacy-0123456789abcdef" in part for part in call) for call in permission_calls)
+    assert any("delete" in call and any("skald-hermes-verified-fedcba9876543210" in part for part in call) for call in permission_calls)
+    assert not any("delete" in call and any("skald-discord-legacy-0123456789abcdef" in part for part in call) for call in permission_calls)
+    assert not any("discord-bot-config" in part or "discord-bot-secrets" in part for call in permission_calls for part in call)
     assert any("impersonate" in call and "serviceaccounts" in call for call in permission_calls)
 
 
@@ -571,7 +575,7 @@ def test_operator_identity_with_required_plus_prohibited_grant_fails_before_muta
     monkeypatch.setattr(state.subprocess, "run", run)
     mutated = []
     monkeypatch.setattr(state, "dispatch", lambda *_: mutated.append("dispatch"))
-    monkeypatch.setattr(state.argparse.ArgumentParser, "parse_args", lambda _: SimpleNamespace(command="dispatch", mode="cutover"))
+    monkeypatch.setattr(state.argparse.ArgumentParser, "parse_args", lambda _: SimpleNamespace(command="dispatch", mode="upgrade"))
     with pytest.raises(state.Exit) as caught:
         state.main()
     assert caught.value.code == 77
@@ -599,7 +603,7 @@ def test_operator_identity_preflight_rejects_wildcard_and_command_path_rechecks_
 
 def test_deploy_script_separates_ordinary_and_explicit_identity_and_rbac_scopes_snapshot_pruning():
     text = DEPLOY_SH.read_text()
-    dispatch = text[text.index("deploy_discord_owner()") : text.index("deploy_discord_bot()")]
+    dispatch = text[text.index("deploy_discord_owner()") : text.index("\n}\n", text.index("deploy_discord_owner()")) + 3]
     assert 'state_command=(python3 "$SCRIPT_DIR/hermes/deploy_state.py" dispatch --mode "$HERMES_DEPLOY_MODE")' in dispatch
     assert 'NAMESPACE="$NAMESPACE" HERMES_DEPLOY_IDENTITY=' not in dispatch
     rbac = yaml.safe_load_all((ROOT / "k8s" / "hermes-deploy-operator-rbac.yaml").read_text())
@@ -633,25 +637,17 @@ def test_deploy_script_separates_ordinary_and_explicit_identity_and_rbac_scopes_
     assert all("secrets" not in rule["resources"] and "deletecollection" not in rule["verbs"] for rule in pruner_role["rules"])
 
 
-def owner(active="legacy"):
+def owner():
     return {
         "schema_version": 1,
         "namespace": "skald",
-        "active_owner": active,
+        "active_owner": "hermes",
         "generation": 4,
-        "legacy_snapshot_ref": "configmap://skald/skald-discord-legacy-0123456789abcdef",
-        "hermes_verified_snapshot_ref": "configmap://skald/skald-hermes-verified-fedcba9876543210" if active == "hermes" else None,
+        "hermes_verified_snapshot_ref": "configmap://skald/skald-hermes-verified-fedcba9876543210",
         "verified_at": "2026-07-27T00:00:00Z",
         "verified_by": "test",
-        "smoke": {"profile": "legacy-mention" if active == "legacy" else "hermes-functional-spec", "correlation_id": "00000000-0000-4000-8000-000000000000", "completed_at": "2026-07-27T00:00:00Z"},
+        "smoke": {"profile": "hermes-functional-spec", "correlation_id": "00000000-0000-4000-8000-000000000000", "completed_at": "2026-07-27T00:00:00Z"},
     }
-
-
-def test_exact_dispatch_unset_uses_durable_owner_only(monkeypatch):
-    state = load_state()
-    monkeypatch.delenv("HERMES_IMAGE", raising=False)
-    monkeypatch.setattr(state, "load_owner", lambda required=True: ({}, owner("legacy")))
-    assert state.dispatch("") == "ordinary-legacy-noop"
 
 
 
@@ -663,13 +659,13 @@ def test_unknown_mode_rejects_before_cluster_read(monkeypatch):
     assert caught.value.code == 64
 
 
-def test_ordinary_deploy_never_starts_legacy_and_accepts_only_terminal_contract():
+def test_ordinary_deploy_dispatches_only_the_hermes_owner_and_accepts_terminal_contract():
     text = DEPLOY_SH.read_text()
-    callsite = text[text.index("deploy_discord_owner()") : text.index("deploy_discord_bot()")]
-    assert "deploy_discord_bot" not in callsite
-    for result in ("ordinary-legacy-noop", "hermes-noop", "hermes-reconciled", "managed"):
+    assert "deploy_discord_bot" not in text
+    callsite = text[text.index("deploy_discord_owner()") : text.index("\n}\n", text.index("deploy_discord_owner()"))]
+    for result in ("hermes-noop", "hermes-reconciled", "managed"):
         assert f"{result})" in callsite
-    for failure in ("restored_after_failed_rollout", "blocked", "result_unknown"):
+    for failure in ("ordinary-legacy-noop", "restored_after_failed_rollout", "blocked", "result_unknown"):
         assert failure not in callsite
     main = text[text.index("main()") :]
     assert "deploy_discord_owner" in main
@@ -678,7 +674,7 @@ def test_ordinary_deploy_never_starts_legacy_and_accepts_only_terminal_contract(
 
 def _run_owner_dispatch(tmp_path, exit_code: int, hermes_image: str) -> subprocess.CompletedProcess:
     text = DEPLOY_SH.read_text()
-    function = text[text.index("deploy_discord_owner()") : text.index("deploy_discord_bot()")]
+    function = text[text.index("deploy_discord_owner()") : text.index("\n}\n", text.index("deploy_discord_owner()")) + 3]
     script = tmp_path / "owner.sh"
     script.write_text(
         "set -u\n"
@@ -693,10 +689,10 @@ def _run_owner_dispatch(tmp_path, exit_code: int, hermes_image: str) -> subproce
     return subprocess.run(["bash", str(script)], capture_output=True, text=True)
 
 
-def test_ordinary_deploy_without_candidate_tolerates_hermes_drift(tmp_path):
+def test_ordinary_deploy_without_candidate_fails_closed_on_hermes_drift(tmp_path):
     drifted = _run_owner_dispatch(tmp_path, 65, "")
-    assert drifted.returncode == 0
-    assert "WARN" in drifted.stdout
+    assert drifted.returncode == 1
+    assert "WARN" not in drifted.stdout
 
     with_candidate = _run_owner_dispatch(tmp_path, 65, "ghcr.io/jc01rho/hermes-gateway@sha256:" + "a" * 64)
     assert with_candidate.returncode == 1
@@ -819,7 +815,7 @@ def test_unknown_mutation_response_enters_recovery_and_freezes(monkeypatch):
     state = load_state()
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired("kubectl", 1)))
     with pytest.raises(state.Exit) as caught:
-        state.kubectl(["patch", "deployment", "discord-bot"], mutation=True)
+        state.kubectl(["patch", "deployment", "hermes-gateway"], mutation=True)
     assert caught.value.code == 75
     assert "RECOVERY_REQUIRED" in caught.value.message
     with pytest.raises(state.Exit) as frozen:
@@ -827,34 +823,48 @@ def test_unknown_mutation_response_enters_recovery_and_freezes(monkeypatch):
     assert frozen.value.code == 75
 
 
-def test_automatic_cutover_rollback_is_ordered(monkeypatch):
+def test_automatic_upgrade_restore_is_ordered(monkeypatch):
     state = load_state()
     events = []
-    record = owner("legacy")
+    record = owner()
+    previous_ref = record["hermes_verified_snapshot_ref"]
+    smoke_calls = iter([state.Exit(70, "candidate failed"), {"profile": "hermes-functional-spec", "correlation_id": "id", "completed_at": "now"}])
+
+    def smoke():
+        events.append("smoke:hermes")
+        result = next(smoke_calls)
+        if isinstance(result, state.Exit):
+            raise result
+        return result
+
     monkeypatch.setattr(state, "render_hermes", lambda: "deployment")
     monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
     monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
-    monkeypatch.setattr(state, "smoke_evidence", lambda value: events.append(f"smoke:{value}") or ({"profile": value, "correlation_id": "id", "completed_at": "now"} if value == "legacy" else (_ for _ in ()).throw(state.Exit(70, "candidate failed"))))
-    monkeypatch.setattr(state, "mutate_scale", lambda name, replicas: events.append(f"scale:{name}:{replicas}"))
+    monkeypatch.setattr(state, "smoke_evidence", smoke)
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
     monkeypatch.setattr(state, "apply_bytes", lambda _: events.append("apply:hermes"))
     monkeypatch.setattr(state, "wait_rollout", lambda _: events.append("rollout:hermes"))
-    monkeypatch.setattr(state, "restore_snapshot", lambda ref, kind: events.append(f"restore:{kind}"))
+    monkeypatch.setattr(state, "restore_snapshot", lambda ref: events.append(f"restore:{ref}"))
     with pytest.raises(state.Exit):
-        state.cutover({}, record)
-    assert events == ["smoke:legacy", "scale:discord-bot:0", "apply:hermes", "apply:hermes", "rollout:hermes", "smoke:hermes", "restore:legacy", "smoke:legacy"]
+        state.upgrade({}, record)
+    assert events == [
+        "apply:hermes", "apply:hermes", "rollout:hermes", "smoke:hermes",
+        f"restore:{previous_ref}", "smoke:hermes",
+    ]
 
 
-def test_unknown_post_stop_failure_does_not_attempt_rollback(monkeypatch):
+def test_unknown_post_apply_failure_does_not_attempt_restore(monkeypatch):
     state = load_state()
     events = []
     monkeypatch.setattr(state, "render_hermes", lambda: "deployment")
     monkeypatch.setattr(state, "hermes_preflight", lambda _: "config")
     monkeypatch.setattr(state, "bind_hermes_config_checksum", lambda deployment, _: deployment)
-    monkeypatch.setattr(state, "smoke_evidence", lambda owner: events.append(f"smoke:{owner}") or {})
-    monkeypatch.setattr(state, "mutate_scale", lambda *_: (_ for _ in ()).throw(state.Exit(75, "RECOVERY_REQUIRED")))
+    monkeypatch.setattr(state, "smoke_evidence", lambda: events.append("smoke:hermes") or {})
+    monkeypatch.setattr(state, "legacy_guard_rv", lambda: None)
+    monkeypatch.setattr(state, "apply_bytes", lambda _: (_ for _ in ()).throw(state.Exit(75, "RECOVERY_REQUIRED")))
     monkeypatch.setattr(state, "restore_snapshot", lambda *_: events.append("restore"))
     with pytest.raises(state.Exit) as caught:
-        state.cutover({}, owner("legacy"))
+        state.upgrade({}, owner())
     assert caught.value.code == 75
     assert "restore" not in events
 
@@ -947,16 +957,11 @@ def test_retained_cleanup_cannot_delete_discord_authority_or_use_broad_deletion(
         assert token not in cleanup
 
     retained_resources = (
-        "discord-bot",
-        "discord-bot-service",
-        "discord-bot-config",
-        "discord-bot-secrets",
         "hermes-gateway",
         "hermes-gateway-service",
         "hermes-gateway-config",
         "hermes-gateway-secrets",
         "skald-discord-owner-state",
-        "skald-discord-legacy-",
         "skald-hermes-verified-",
         "skald-discord-deploy-operation",
         "hermes-deploy-operator",
@@ -1081,7 +1086,7 @@ def test_smoke_times_out_waiting_for_configured_operator_without_leaking_token(m
 
 def test_deploy_state_streams_smoke_subprocess_output():
     state = load_state()
-    smoke_body = STATE_PATH.read_text()[STATE_PATH.read_text().index("def smoke(owner:") : STATE_PATH.read_text().index("def publish_owner(")]
+    smoke_body = STATE_PATH.read_text()[STATE_PATH.read_text().index("def smoke()") : STATE_PATH.read_text().index("def publish_owner(")]
     assert "stdout=subprocess.PIPE" not in smoke_body
     assert "stderr=subprocess.PIPE" not in smoke_body
     assert state.SMOKE_TIMEOUT_SECONDS == 3600
@@ -1092,8 +1097,8 @@ def test_deploy_state_streams_smoke_subprocess_output():
 def test_user_approved_smoke_skip_is_explicit_and_auditable(monkeypatch):
     state = load_state()
     monkeypatch.setattr(state, "SMOKE_DISABLED", True)
-    monkeypatch.setattr(state, "smoke", lambda _: pytest.fail("interactive smoke must not run"))
-    evidence = state.smoke_evidence("hermes")
+    monkeypatch.setattr(state, "smoke", lambda: pytest.fail("interactive smoke must not run"))
+    evidence = state.smoke_evidence()
     assert evidence["profile"] == "hermes-functional-spec"
     assert evidence["correlation_id"] == "user-approved-skip"
     assert evidence["completed_at"].endswith("Z")
@@ -1139,13 +1144,6 @@ def test_invalid_smoke_bounds_fail_before_credential_access(tmp_path, extra_args
     assert "category=cli_or_profile" in completed.stderr
     assert "missing_credential" not in completed.stderr
 
-
-def test_legacy_smoke_profile_rejects_hermes_only_key(tmp_path):
-    profile = valid_smoke_profile("legacy")
-    profile["functional_spec_id"] = "unexpected"
-    completed = run_invalid_smoke_profile(tmp_path, profile, owner="legacy")
-    assert completed.returncode == 64
-    assert "category=profile_schema" in completed.stderr
 
 
 def test_hermes_readme_documents_exact_mount_and_secret_contract():

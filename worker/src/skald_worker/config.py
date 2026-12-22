@@ -263,6 +263,51 @@ class Settings(BaseSettings):
         description="Notion API requests per second limit (official: 3, safe: 2.5)",
     )
 
+    # Devcenter Board Configuration
+    devcenter_enabled: bool = Field(
+        default=False,
+        description="Enable devcenter product-project board post collection",
+    )
+    devcenter_base_url: str = Field(
+        default="",
+        description="Devcenter backend API base URL (for example https://devcenter.example.test/api/backend)",
+    )
+    devcenter_web_url: str = Field(
+        default="",
+        description="Devcenter web base URL used to build post links (for example https://devcenter.example.test)",
+    )
+    devcenter_access_key: str = Field(
+        default="",
+        description="Devcenter access key sent as a Bearer token; keep it in a Secret, never a ConfigMap",
+    )
+    devcenter_product_codes: str = Field(
+        default="ENTERPRISE",
+        description="Comma separated devcenter product codes whose project boards are collected",
+    )
+    devcenter_sync_cron_hour: int = Field(
+        default=2,
+        description="Hour to run daily devcenter sync (0-23, default 2 AM)",
+    )
+    devcenter_sync_cron_minute: int = Field(
+        default=0,
+        description="Minute to run daily devcenter sync (0-59, default 0)",
+    )
+    devcenter_sync_delay_seconds: float = Field(
+        default=0.2,
+        ge=0,
+        description="Pause between devcenter posts so a run stays under the Skald API rate limit (0 disables pacing)",
+    )
+
+    @property
+    def devcenter_configured(self) -> bool:
+        """Devcenter collection needs the API, the web UI base for post links and an access key."""
+        return bool(
+            self.devcenter_enabled
+            and self.devcenter_base_url.strip()
+            and self.devcenter_web_url.strip()
+            and self.devcenter_access_key.strip()
+        )
+
     # Sync State Persistence
     sync_state_file: str = Field(
         default="/var/lib/skald-worker/sync-state.json",

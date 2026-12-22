@@ -21,14 +21,22 @@ rules:
       resources:
           - deployments
       resourceNames:
-          - discord-bot
           - hermes-gateway
       verbs:
           - get
           - patch
           - watch
+    # discord-bot is only observed (see LEGACY_GUARD_DEPLOYMENT in deploy_state.py).
+    - apiGroups:
+          - apps
+      resources:
+          - deployments
+      resourceNames:
+          - discord-bot
+      verbs:
+          - get
     # Kubernetes does not enforce resourceNames for create. These create grants
-    # are the minimum required for first cutover and immutable snapshot restore;
+    # are the minimum required for bootstrap, Deployment restore, and immutable
     # ordinary deploy deliberately has no delete/deletecollection, RBAC delegation,
     # impersonation, wildcard, or Lease create/delete/patch authority.
     - apiGroups:
@@ -57,7 +65,6 @@ rules:
       resources:
           - configmaps
       resourceNames:
-          - discord-bot-config
           - hermes-gateway-config
       verbs:
           - patch
@@ -66,31 +73,7 @@ rules:
       resources:
           - secrets
       resourceNames:
-          - discord-bot-secrets
           - hermes-gateway-secrets
-      verbs:
-          - get
-    - apiGroups:
-          - ""
-      resources:
-          - services
-      resourceNames:
-          - discord-bot-service
-      verbs:
-          - get
-          - patch
-    - apiGroups:
-          - ""
-      resources:
-          - services
-      verbs:
-          - create
-    - apiGroups:
-          - ""
-      resources:
-          - services/proxy
-      resourceNames:
-          - http:discord-bot-service:3000
       verbs:
           - get
 ---

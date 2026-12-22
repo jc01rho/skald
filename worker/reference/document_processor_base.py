@@ -42,7 +42,7 @@ class BaseDocumentProcessor:
 
     def fetch_functions_list(self, page=1, size=20):
         """Functions API에서 기능 목록을 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/functions?status=completed&product=enterprise&page={page}&size={size}"
+        url = f"https://spms.sparrow.me.kr/api/functions?status=completed&product=enterprise&page={page}&size={size}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -53,7 +53,7 @@ class BaseDocumentProcessor:
 
     def fetch_techs_list(self, page=1, size=20):
         """Techs API에서 기술 문서 목록을 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/techs?page={page}&size={size}"
+        url = f"https://spms.sparrow.me.kr/api/techs?page={page}&size={size}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -64,7 +64,7 @@ class BaseDocumentProcessor:
 
     def fetch_information_list(self, page=1, size=20):
         """Information API에서 정보 목록을 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/information?status=completed&product=enterprise&page={page}&size={size}"
+        url = f"https://spms.sparrow.me.kr/api/information?status=completed&product=enterprise&page={page}&size={size}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -75,7 +75,7 @@ class BaseDocumentProcessor:
 
     def fetch_screens_list(self, page=1, size=20):
         """Screens API에서 화면 목록을 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/screens?product=enterprise&page={page}&size={size}"
+        url = f"https://spms.sparrow.me.kr/api/screens?product=enterprise&page={page}&size={size}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -86,7 +86,7 @@ class BaseDocumentProcessor:
 
     def fetch_function_detail(self, function_id):
         """특정 기능의 상세 정보를 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/functions/{function_id}"
+        url = f"https://spms.sparrow.me.kr/api/functions/{function_id}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -97,7 +97,7 @@ class BaseDocumentProcessor:
 
     def fetch_tech_detail(self, tech_id):
         """특정 기술 문서의 상세 정보를 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/techs/{tech_id}"
+        url = f"https://spms.sparrow.me.kr/api/techs/{tech_id}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -108,7 +108,7 @@ class BaseDocumentProcessor:
 
     def fetch_information_detail(self, info_id):
         """특정 정보 문서의 상세 정보를 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/information/{info_id}"
+        url = f"https://spms.sparrow.me.kr/api/information/{info_id}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -119,7 +119,7 @@ class BaseDocumentProcessor:
 
     def fetch_screen_detail(self, screen_id):
         """특정 화면 문서의 상세 정보를 가져오는 함수"""
-        url = f"http://spms.sparrow.local/api/screens/{screen_id}"
+        url = f"https://spms.sparrow.me.kr/api/screens/{screen_id}"
         try:
             response = requests.get(url)
             response.raise_for_status()
@@ -369,7 +369,7 @@ class BaseDocumentProcessor:
 
         content = self.create_functions_markdown(function_data)
         title = function_data.get('name', f"Function {function_id}")
-        url = f"http://spms.sparrow.local/api/functions/{function_id}"
+        url = f"https://spms.sparrow.me.kr/api/functions/{function_id}"
 
         return self.create_document_from_api_content(title, content, url, "functions", function_data)
 
@@ -381,7 +381,7 @@ class BaseDocumentProcessor:
 
         content = self.create_techs_markdown(tech_data)
         title = tech_data.get('title', f"Tech {tech_id}")
-        url = f"http://spms.sparrow.local/api/techs/{tech_id}"
+        url = f"https://spms.sparrow.me.kr/api/techs/{tech_id}"
 
         return self.create_document_from_api_content(title, content, url, "techs", tech_data)
 
@@ -598,7 +598,7 @@ class BaseDocumentProcessor:
 
         content = self.create_information_markdown(info_data)
         title = info_data.get('name') or info_data.get('Name') or info_data.get('title', f"Information {info_id}")
-        url = f"http://spms.sparrow.local/api/information/{info_id}"
+        url = f"https://spms.sparrow.me.kr/api/information/{info_id}"
 
         return self.create_document_from_api_content(title, content, url, "information", info_data)
 
@@ -610,7 +610,7 @@ class BaseDocumentProcessor:
 
         content = self.create_screens_markdown(screen_data)
         title = screen_data.get('name', f"Screen {screen_id}")
-        url = f"http://spms.sparrow.local/api/screens/{screen_id}"
+        url = f"https://spms.sparrow.me.kr/api/screens/{screen_id}"
 
         return self.create_document_from_api_content(title, content, url, "screens", screen_data)
 

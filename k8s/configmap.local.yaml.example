@@ -19,6 +19,8 @@ data:
     # Embedding endpoint (512d, OpenAI-compatible); the only embedding source
     EMBEDDING_V2_URL: 'http://your-embedding-v2-server:8890'
     EMBEDDING_V2_MODEL: 'text-embedding-model'
+    # Keep lazy reprocessing off while contextual retrieval is off (see lazyReprocessService.ts guard).
+    LAZY_REPROCESS_ENABLED: 'false'
     INTERNAL_RERANK_URL: 'http://your-rerank-server:8889/v1/rerank'
     CLI_PROXY_API_BASE_URL: 'http://your-cli-proxy-server:8317/v1'
     # Optional wiki overrides for shared backend runtimes.

@@ -43,7 +43,7 @@ agent:
 
 mcp_servers:
   sparrow-function-spec:
-    url: https://mcp.skald.sparrow.local/mcp
+    url: https://mcp.skald.sparrow.me.kr/mcp
     enabled: true
   # Read-only search over Sparrow's internal Discord conversations (separate Skald project).
   # Runs in-process over stdio with Hermes' own Python (the image already ships mcp/httpx/pyyaml);

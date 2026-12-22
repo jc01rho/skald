@@ -184,14 +184,11 @@ k8s/ui-configmap.yaml
 !k8s/worker-configmap.yaml
 k8s/worker-secret.local.yaml
 k8s/worker-configmap.local.yaml
-k8s/discord-bot-configmap.local.yaml
+# Every local manifest holds live values, including ones left by removed components
+k8s/*.local.yaml
 worker/k8s/configmap.local.yaml
 
-# Discord Bot
-/discord-bot/.env
-/discord-bot/.env.*
-!/discord-bot/.env.example
-k8s/discord-bot-secret.local.yaml
+# Hermes Gateway
 k8s/hermes-gateway-secret.local.yaml
 k8s/hermes-gateway-configmap.local.yaml
 

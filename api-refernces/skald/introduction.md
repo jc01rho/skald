@@ -7,7 +7,7 @@ Skald는 문서 저장, 벡터 검색, RAG 기반 채팅 기능을 제공하는 
 ## Base URL
 
 ```
-https://api.skald.sparrow.local
+https://api.skald.sparrow.me.kr
 ```
 
 > **참고**: 기본 Skald 클라우드 서비스는 `https://api.useskald.com`을 사용하지만, 이 프로젝트에서는 self-hosted 인스턴스를 사용합니다.
@@ -37,7 +37,7 @@ headers = {
 }
 
 response = requests.get(
-    "https://api.skald.sparrow.local/api/v1/memo/example-id",
+    "https://api.skald.sparrow.me.kr/api/v1/memo/example-id",
     headers=headers
 )
 ```

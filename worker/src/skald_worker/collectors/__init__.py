@@ -1,5 +1,6 @@
 """Collectors package."""
 
+from skald_worker.collectors.devcenter_collector import DevcenterCollector, get_devcenter_collector
 from skald_worker.collectors.docs_collector import DocsCollector, get_docs_collector
 from skald_worker.collectors.jira_collector import JiraCollector, get_jira_collector
 from skald_worker.collectors.notion_collector import NotionCollector, get_notion_collector
@@ -17,4 +18,6 @@ __all__ = [
     "get_release_collector",
     "UserdataCollector",
     "get_userdata_collector",
+    "DevcenterCollector",
+    "get_devcenter_collector",
 ]
