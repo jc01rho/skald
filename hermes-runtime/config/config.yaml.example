@@ -34,7 +34,7 @@ platforms:
   discord:
     extra:
       slash_commands: false
-# Functional-spec-only tool surface: exactly one unchanged MCP checkout/wrapper.
+# Tool surface: the functional-spec HTTP MCP plus the read-only Discord conversation search MCP.
 platform_toolsets:
   discord: []
 agent:
@@ -44,4 +44,17 @@ agent:
 mcp_servers:
   sparrow-function-spec:
     url: https://mcp.skald.sparrow.local/mcp
+    enabled: true
+  # Read-only search over Sparrow's internal Discord conversations (separate Skald project).
+  # Runs in-process over stdio with Hermes' own Python (the image already ships mcp/httpx/pyyaml);
+  # the code is mounted from the discord-search-mcp ConfigMap, so no image change or extra service.
+  # Source: productqualitymanaging/sparrow-discord-rag (mcp/).
+  discord-search:
+    command: /var/lib/hermes/hermes-agent/.venv/bin/python
+    args:
+      - /opt/discord-search-mcp/server.py
+    env:
+      DISCORD_MCP_BACKEND: skald
+      SKALD_DISCORD_API_KEY: ${SKALD_DISCORD_API_KEY}
+      SKALD_DISCORD_PROJECT_ID: ${SKALD_DISCORD_PROJECT_ID}
     enabled: true

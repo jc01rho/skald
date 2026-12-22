@@ -16,7 +16,7 @@ spec:
     template:
         metadata:
             annotations:
-                skald.io/hermes-config-revision: 'functional-spec-http-v1'
+                skald.io/hermes-config-revision: 'functional-spec-http-v1-discord-search-v1'
                 skald.io/hermes-config-sha256: '__HERMES_CONFIG_SHA256__'
             labels:
                 app: skald
@@ -106,6 +106,20 @@ spec:
                             configMapKeyRef:
                                 name: hermes-gateway-config
                                 key: DISCORD_HOME_CHANNEL_NAME
+                      # Discord conversation search MCP (separate Skald project). optional: the pod still
+                      # starts without these keys; only the discord-search MCP fails to connect.
+                      - name: SKALD_DISCORD_API_KEY
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: SKALD_DISCORD_API_KEY
+                                optional: true
+                      - name: SKALD_DISCORD_PROJECT_ID
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: SKALD_DISCORD_PROJECT_ID
+                                optional: true
                   resources:
                       requests:
                           cpu: '250m'
@@ -128,6 +142,9 @@ spec:
                         mountPath: /var/lib/hermes/SOUL.md
                         subPath: SOUL.md
                         readOnly: true
+                      - name: discord-search-mcp
+                        mountPath: /opt/discord-search-mcp
+                        readOnly: true
             volumes:
                 - name: hermes-config
                   configMap:
@@ -137,5 +154,11 @@ spec:
                             path: config.yaml
                           - key: SOUL.md
                             path: SOUL.md
+                # Discord search MCP code (server.py, aliases.py, aliases.yaml): k8s/discord-search-mcp-configmap.yaml
+                # (generated from productqualitymanaging/sparrow-discord-rag: uv run deploy/parrot/make_configmap.py)
+                - name: discord-search-mcp
+                  configMap:
+                      name: discord-search-mcp
+                      optional: true
             restartPolicy: Always
             terminationGracePeriodSeconds: 30

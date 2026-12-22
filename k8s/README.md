@@ -1071,6 +1071,15 @@ readiness는 매니페스트에 정의된 단일 프로세스 probe 범위만 �
 
 Hermes ConfigMap은 `/var/lib/hermes/config.yaml`로 mount됩니다. Secret 값은 로컬 ignored Secret manifest 또는 운영 Secret 관리 경로로 주입하며 문서나 GitHub Actions 입력에 값을 기록하지 않습니다. 확인된 runtime Secret key는 `DISCORD_BOT_TOKEN`, `OPENAI_API_KEY`, `SKALD_API_KEY`, `SKALD_PROJECT_ID`이고, `SKALD_BASE_URL`은 비민감 ConfigMap 값입니다.
 
+#### 디스코드 대화 검색 MCP (`discord-search`)
+
+Parrot은 명세 MCP(HTTP)와 함께 사내 디스코드 대화 검색 MCP를 stdio로 실행합니다. 별도 서비스·이미지 없이 Hermes 이미지의 Python(`/var/lib/hermes/hermes-agent/.venv/bin/python`, mcp·httpx·pyyaml 포함)으로 실행하고, 코드는 `discord-search-mcp` ConfigMap에서 `/opt/discord-search-mcp`로 mount합니다. 검색만 하는 읽기 전용 도구이며, 디스코드 메모는 명세와 다른 Skald 프로젝트에 있습니다.
+
+- 코드: `k8s/discord-search-mcp-configmap.yaml` (생성 파일, 직접 고치지 않음). 원본은 `productqualitymanaging/sparrow-discord-rag`의 `mcp/`이고 `uv run deploy/parrot/make_configmap.py`로 다시 만듭니다.
+- 적용: `kubectl apply -f k8s/discord-search-mcp-configmap.yaml` 후 Hermes rollout restart (코드 갱신 시에도 같음)
+- Secret key: `SKALD_DISCORD_API_KEY`, `SKALD_DISCORD_PROJECT_ID` (디스코드 Skald 프로젝트). 값은 GitLab 프로젝트 CI/CD Variables에 있습니다. Deployment에서는 `optional: true`라 키나 ConfigMap이 없어도 Pod는 뜨고 `discord-search`만 연결되지 않습니다.
+- SOUL.md: 디스코드 검색·답변 규칙 블록을 추가합니다(`hermes-gateway-configmap.yaml.example`, 원본 `deploy/parrot/soul-discord.md`).
+
 ### Hermes 스냅샷 보존
 
 성공한 Hermes cutover/upgrade는 rollback 근거로 immutable `skald-hermes-verified-*` ConfigMap을 생성합니다. 일반 deploy operator에는 삭제 권한이 없으며, 보존 정리는 별도 `hermes-snapshot-pruners` 그룹의 제한된 identity로만 실행합니다.
