@@ -89,8 +89,8 @@ def answer_group_counts(post: dict[str, Any], item: dict[str, Any] | None = None
 def answer_status(post: dict[str, Any], item: dict[str, Any] | None = None) -> str:
     """Return devcenter's answer status: RESOLVED, COMPLETED, PENDING or NONE.
 
-    Matches BoardPostAnswerStatus: judged only for posts with at least one answer-required tech
-    group, and RESOLVED is the author-marked resolved flag regardless of answer progress.
+    Matches BoardPostAnswerStatus. The author-marked resolved flag is checked first and wins over any
+    answer progress; otherwise progress is judged only with at least one answer-required tech group.
     """
     item = item or {}
     if bool(_merged_value(post, item, "resolved")):

@@ -68,8 +68,7 @@ def render_post_markdown(
         > 게시글: {id}
         > 작성자: {writer name}
         > 작성: {created} / 최종수정: {updated}
-        > 상태: {해결됨 | 답변 완료 {answered}/{required} | 미답변 {answered}/{required} | 답변 대상 없음}
-           / 댓글 {len(comments)} / 담당 그룹: {group names joined by ", "}
+        > 상태: {status_text} / 댓글 {len(comments)} / 담당 그룹: {group names joined by ", "}
 
         ## 본문
 
@@ -83,6 +82,7 @@ def render_post_markdown(
 
         {render_comment(2, ...)}
 
+    ``status_text`` is one of ``해결됨``, ``답변 완료 (n/m)``, ``미답변 (n/m)`` or ``답변 대상 없음``.
     The 원문, 프로젝트, 스토리 and 이슈키 lines are left out when their value is missing, the 스토리 line also
     for a PROJECT post, and the 댓글 section for a post without comments. The output must stay
     deterministic: the memo content hash decides whether an existing memo is updated.

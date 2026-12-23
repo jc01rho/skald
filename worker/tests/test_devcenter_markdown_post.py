@@ -186,7 +186,7 @@ def test_status_line_without_answer_required_groups_says_no_answer_target(story_
     assert meta_line(text, "상태").startswith("답변 대상 없음 /")
 
 
-def test_status_line_without_answer_progress_fields_says_no_answer_target(story_detail):
+def test_status_line_resolved_without_answer_counts_says_resolved(story_detail):
     post = without(story_detail(), "requiredTechGroupCount", "answeredTechGroupCount")
     post["resolved"] = True
 

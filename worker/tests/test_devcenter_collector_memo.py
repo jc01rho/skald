@@ -304,6 +304,26 @@ def test_build_memo_detail_without_answer_counts_falls_back_to_item(collector):
     assert metadata["answer_status"] == "COMPLETED"
 
 
+@pytest.mark.parametrize(
+    ("detail_resolved", "item_resolved", "expected_status", "expected_label"),
+    [
+        pytest.param(None, True, "RESOLVED", "해결됨", id="item-fallback"),
+        pytest.param(False, True, "COMPLETED", "답변 완료 (1/1)", id="detail-wins"),
+    ],
+)
+def test_build_memo_resolved_flag_comes_from_the_detail_then_the_item(
+    collector, detail_resolved, item_resolved, expected_status, expected_label
+):
+    detail = {**STORY_POST, "resolved": detail_resolved}
+    item = {**STORY_ITEM, "resolved": item_resolved}
+
+    _, content, _, metadata, _ = memo_for(collector, item, detail)
+
+    assert header_lines(content, "상태")[0].startswith(f"> 상태: {expected_label} /")
+    assert metadata["answer_status"] == expected_status
+    assert metadata["resolved"] is (expected_status == "RESOLVED")
+
+
 def test_build_memo_story_item_without_story_id_raises(collector):
     item = {key: value for key, value in STORY_ITEM.items() if key != "storyId"}
 
