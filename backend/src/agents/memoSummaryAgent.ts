@@ -68,7 +68,9 @@ export function createMemoSummaryAgent() {
                     .replace(/^```json?\n?/i, '')
                     .replace(/\n?```$/i, '')
                     .trim()
-                const parsed = JSON.parse(cleanedJson)
+                // The model sometimes answers with the summary itself instead of the requested JSON.
+                const parsed =
+                    cleanedJson && !cleanedJson.startsWith('{') ? { summary: cleanedJson } : JSON.parse(cleanedJson)
                 const result = MemoSummaryOutputSchema.parse(parsed)
 
                 console.log(`[MemoSummaryAgent] Summary generation successful`)
