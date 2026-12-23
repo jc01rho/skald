@@ -14,7 +14,7 @@ WORKED_EXAMPLE = """\
 > 게시글: 39
 > 작성자: Kim Example
 > 작성: 2999-01-02 03:04:05 / 최종수정: 2999-01-02 03:10:00
-> 상태: 미해결 / 댓글 2 / 담당 그룹: Design
+> 상태: 미답변 (0/1) / 댓글 2 / 담당 그룹: Design
 
 ## 본문
 
@@ -157,14 +157,42 @@ def test_empty_comments_omit_comment_section(story_detail):
 
     assert "## 댓글" not in text
     assert "---" not in text.splitlines()
-    assert meta_line(text, "상태") == "미해결 / 댓글 0 / 담당 그룹: Design"
+    assert meta_line(text, "상태") == "미답변 (0/1) / 댓글 0 / 담당 그룹: Design"
 
 
-@pytest.mark.parametrize(("resolved", "expected"), [(True, "해결됨"), (False, "미해결")])
-def test_resolved_state_in_status_line(story_detail, comments, resolved, expected):
-    text = render_post_markdown("STORY", story_detail(resolved=resolved), comments())
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"resolved": True}, "해결됨"),
+        ({"resolved": True, "answeredTechGroupCount": 1}, "해결됨"),
+        ({"resolved": True, "requiredTechGroupCount": 1, "answeredTechGroupCount": 0}, "해결됨"),
+        ({"resolved": False, "answeredTechGroupCount": 1}, "답변 완료 (1/1)"),
+        ({"resolved": False, "requiredTechGroupCount": 2, "answeredTechGroupCount": 1}, "미답변 (1/2)"),
+        ({"resolved": False, "requiredTechGroupCount": 2, "answeredTechGroupCount": 0}, "미답변 (0/2)"),
+        ({"resolved": False, "requiredTechGroupCount": 0, "answeredTechGroupCount": 0}, "답변 대상 없음"),
+    ],
+)
+def test_status_line_reflects_answer_status(story_detail, comments, overrides, expected):
+    text = render_post_markdown("STORY", story_detail(**overrides), comments())
 
     assert meta_line(text, "상태").startswith(f"{expected} /")
+
+
+def test_status_line_without_answer_required_groups_says_no_answer_target(story_detail):
+    post = without(story_detail(), "requiredTechGroupCount", "answeredTechGroupCount")
+
+    text = render_post_markdown("STORY", post, [])
+
+    assert meta_line(text, "상태").startswith("답변 대상 없음 /")
+
+
+def test_status_line_without_answer_progress_fields_says_no_answer_target(story_detail):
+    post = without(story_detail(), "requiredTechGroupCount", "answeredTechGroupCount")
+    post["resolved"] = True
+
+    text = render_post_markdown("STORY", post, [])
+
+    assert meta_line(text, "상태").startswith("해결됨 /")
 
 
 @pytest.mark.parametrize(
@@ -222,7 +250,7 @@ def test_comment_order_is_preserved_and_blocks_separated_by_rule(story_detail, c
 
     text = render_post_markdown("STORY", story_detail(), reordered)
 
-    assert meta_line(text, "상태").startswith("미해결 / 댓글 3 /")
+    assert meta_line(text, "상태").startswith("미답변 (0/1) / 댓글 3 /")
     assert "## 댓글 3개" in text
     blocks = text.split("\n\n---\n\n")
     assert len(blocks) == 3

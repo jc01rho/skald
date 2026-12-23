@@ -2,6 +2,14 @@
 
 from typing import Any
 
+from skald_worker.utils.devcenter_mapping import (
+    ANSWER_STATUS_COMPLETED,
+    ANSWER_STATUS_NONE,
+    ANSWER_STATUS_PENDING,
+    ANSWER_STATUS_RESOLVED,
+    answer_group_counts,
+    answer_status,
+)
 from skald_worker.utils.devcenter_text import format_timestamp, normalize_mentions
 
 UNKNOWN_WRITER = "알 수 없음"
@@ -10,6 +18,22 @@ EMPTY_BODY = "(본문 없음)"
 EMPTY_TITLE = "(제목 없음)"
 DEFAULT_POST_TYPE = "OTHER"
 NO_GROUPS = "없음"
+ANSWER_STATUS_LABELS = {
+    ANSWER_STATUS_RESOLVED: "해결됨",
+    ANSWER_STATUS_COMPLETED: "답변 완료",
+    ANSWER_STATUS_PENDING: "미답변",
+    ANSWER_STATUS_NONE: "답변 대상 없음",
+}
+
+
+def status_text(post: dict[str, Any]) -> str:
+    """Render the header status like the devcenter board badge, with the answer progress counts."""
+    status = answer_status(post)
+    label = ANSWER_STATUS_LABELS[status]
+    if status not in (ANSWER_STATUS_COMPLETED, ANSWER_STATUS_PENDING):
+        return label
+    required, answered = answer_group_counts(post)
+    return f"{label} ({answered or 0}/{required})"
 
 
 def render_comment(index: int, comment: dict[str, Any]) -> str:
@@ -44,7 +68,8 @@ def render_post_markdown(
         > 게시글: {id}
         > 작성자: {writer name}
         > 작성: {created} / 최종수정: {updated}
-        > 상태: {해결됨|미해결} / 댓글 {len(comments)} / 담당 그룹: {group names joined by ", "}
+        > 상태: {해결됨 | 답변 완료 {answered}/{required} | 미답변 {answered}/{required} | 답변 대상 없음}
+           / 댓글 {len(comments)} / 담당 그룹: {group names joined by ", "}
 
         ## 본문
 
@@ -75,7 +100,7 @@ def render_post_markdown(
         if name:
             groups.append(name)
     groups_text = ", ".join(groups) or NO_GROUPS
-    resolved = "해결됨" if post.get("resolved") else "미해결"
+    status = status_text(post)
     contents = normalize_mentions(post.get("contents")).strip() or EMPTY_BODY
 
     header = [f"> 출처: devcenter {source} 게시판"]
@@ -98,7 +123,7 @@ def render_post_markdown(
     header.append(f"> 게시글: {post.get('id')}")
     header.append(f"> 작성자: {writer_name}")
     header.append(f"> 작성: {created} / 최종수정: {updated}")
-    header.append(f"> 상태: {resolved} / 댓글 {len(comments)} / 담당 그룹: {groups_text}")
+    header.append(f"> 상태: {status} / 댓글 {len(comments)} / 담당 그룹: {groups_text}")
 
     blocks = [
         f"# [{post_type}] {title}",

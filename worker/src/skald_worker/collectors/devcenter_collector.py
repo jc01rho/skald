@@ -97,6 +97,9 @@ class DevcenterCollector:
             "storyId": item.get("storyId"),
             "storyName": item.get("storyName"),
             "issueKey": item.get("issueKey"),
+            "resolved": item.get("resolved"),
+            "requiredTechGroupCount": item.get("requiredTechGroupCount"),
+            "answeredTechGroupCount": item.get("answeredTechGroupCount"),
             **{key: value for key, value in post.items() if value is not None},
         }
         content = render_post_markdown(source, rendered_post, comments, source_url)

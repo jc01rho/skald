@@ -42,6 +42,8 @@ STORY_ITEM = {
     "storyName": "Example story",
     "issueKey": "EXAMPLE-1",
     "resolved": False,
+    "requiredTechGroupCount": 1,
+    "answeredTechGroupCount": 1,
 }
 
 STORY_POST = {
@@ -59,6 +61,8 @@ STORY_POST = {
     "createdTime": "2999-01-02T03:04:05.123456",
     "updatedTime": "2999-01-02T03:10:00",
     "resolved": False,
+    "requiredTechGroupCount": 1,
+    "answeredTechGroupCount": 1,
 }
 
 PROJECT_ITEM = {
@@ -273,6 +277,31 @@ def test_build_memo_story_detail_values_win_over_the_list_item(collector):
     assert header_lines(content, "이슈키") == ["> 이슈키: EXAMPLE-2"]
     assert metadata["story_name"] == "Detail story"
     assert metadata["issue_key"] == "EXAMPLE-2"
+
+
+def test_build_memo_header_and_metadata_reflect_answer_status(collector):
+    _, story_content, _, story_metadata, _ = memo_for(collector, STORY_ITEM, STORY_POST)
+    _, project_content, _, project_metadata, _ = memo_for(collector, PROJECT_ITEM, PROJECT_POST)
+
+    assert header_lines(story_content, "상태") == ["> 상태: 답변 완료 (1/1) / 댓글 2 / 담당 그룹: Design"]
+    assert story_metadata["answer_status"] == "COMPLETED"
+    assert story_metadata["required_tech_group_count"] == 1
+    assert story_metadata["answered_tech_group_count"] == 1
+    assert header_lines(project_content, "상태")[0].startswith("> 상태: 해결됨 / 댓글 2 /")
+    assert project_metadata["answer_status"] == "RESOLVED"
+
+
+def test_build_memo_detail_without_answer_counts_falls_back_to_item(collector):
+    detail = {
+        key: value
+        for key, value in STORY_POST.items()
+        if key not in ("requiredTechGroupCount", "answeredTechGroupCount")
+    }
+
+    _, content, _, metadata, _ = memo_for(collector, STORY_ITEM, detail)
+
+    assert header_lines(content, "상태")[0].startswith("> 상태: 답변 완료 (1/1) /")
+    assert metadata["answer_status"] == "COMPLETED"
 
 
 def test_build_memo_story_item_without_story_id_raises(collector):

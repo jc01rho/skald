@@ -48,6 +48,7 @@ def test_build_metadata_story_post_returns_full_metadata():
         "post_id": 39,
         "post_type": "QUESTION",
         "resolved": False,
+        "answer_status": "NONE",
         "comment_count": 2,
         "author": "Kim Example",
         "created_time": "2999-01-02 03:04:05",
@@ -142,6 +143,62 @@ def test_build_metadata_missing_type_gives_default_post_type():
 def test_build_metadata_unknown_product_code_raises():
     with pytest.raises(ValueError, match="UNKNOWN"):
         _metadata(product_code="UNKNOWN")
+
+
+@pytest.mark.parametrize(
+    ("post_extra", "expected_status", "expected_required", "expected_answered"),
+    [
+        ({"resolved": True}, "RESOLVED", None, None),
+        ({"resolved": True, "requiredTechGroupCount": 1, "answeredTechGroupCount": 0}, "RESOLVED", 1, 0),
+        ({"resolved": False, "requiredTechGroupCount": 1, "answeredTechGroupCount": 1}, "COMPLETED", 1, 1),
+        ({"resolved": False, "requiredTechGroupCount": 2, "answeredTechGroupCount": 2}, "COMPLETED", 2, 2),
+        ({"resolved": False, "requiredTechGroupCount": 2, "answeredTechGroupCount": 1}, "PENDING", 2, 1),
+        ({"resolved": False, "requiredTechGroupCount": 1, "answeredTechGroupCount": 0}, "PENDING", 1, 0),
+        ({"resolved": False, "requiredTechGroupCount": 0}, "NONE", 0, None),
+        ({"resolved": False}, "NONE", None, None),
+    ],
+)
+def test_build_metadata_answer_status_matches_devcenter(
+    post_extra, expected_status, expected_required, expected_answered
+):
+    metadata = _metadata(post={"id": 39, "type": "question", **post_extra})
+
+    assert metadata["answer_status"] == expected_status
+    assert ("required_tech_group_count" in metadata) == (expected_required is not None)
+    assert ("answered_tech_group_count" in metadata) == (expected_answered is not None)
+    if expected_required is not None:
+        assert metadata["required_tech_group_count"] == expected_required
+    if expected_answered is not None:
+        assert metadata["answered_tech_group_count"] == expected_answered
+
+
+def test_build_metadata_answer_counts_fall_back_to_item_when_detail_omits_them():
+    metadata = _metadata(
+        item={"storyId": 895, "requiredTechGroupCount": 2, "answeredTechGroupCount": 2},
+        post={"id": 39, "type": "question"},
+    )
+
+    assert metadata["answer_status"] == "COMPLETED"
+    assert metadata["required_tech_group_count"] == 2
+    assert metadata["answered_tech_group_count"] == 2
+
+
+def test_build_metadata_detail_answer_counts_win_over_item():
+    metadata = _metadata(
+        item={"storyId": 895, "requiredTechGroupCount": 1, "answeredTechGroupCount": 0},
+        post={"id": 39, "type": "question", "requiredTechGroupCount": 1, "answeredTechGroupCount": 1},
+    )
+
+    assert metadata["answer_status"] == "COMPLETED"
+    assert metadata["answered_tech_group_count"] == 1
+
+
+@pytest.mark.parametrize("value", [None, -1, "two", True, ""])
+def test_build_metadata_invalid_required_count_is_ignored(value):
+    metadata = _metadata(post={"id": 39, "type": "question", "requiredTechGroupCount": value})
+
+    assert metadata["answer_status"] == "NONE"
+    assert "required_tech_group_count" not in metadata
 
 
 @pytest.mark.parametrize("product_code", ["unknown", " Unknown "])

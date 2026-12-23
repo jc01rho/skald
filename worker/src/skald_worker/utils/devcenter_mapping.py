@@ -10,6 +10,10 @@ BOARD_SOURCES = ("PROJECT", "STORY")
 DEFAULT_POST_TYPE = "OTHER"
 EMPTY_TITLE = "(제목 없음)"
 PRODUCT_ID_BY_CODE: dict[str, str] = {"ENTERPRISE": "sparrow"}
+ANSWER_STATUS_RESOLVED = "RESOLVED"
+ANSWER_STATUS_COMPLETED = "COMPLETED"
+ANSWER_STATUS_PENDING = "PENDING"
+ANSWER_STATUS_NONE = "NONE"
 
 
 def product_id_for_code(product_code: str | None) -> str | None:
@@ -60,6 +64,41 @@ def _merged_value(post: dict[str, Any], item: dict[str, Any], key: str) -> Any:
     """Prefer the detail value and fall back to the list item only when the detail lacks the key."""
     value = post.get(key) if post.get(key) is not None else item.get(key)
     return value.strip() if isinstance(value, str) else value
+
+
+def _group_count(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def answer_group_counts(post: dict[str, Any], item: dict[str, Any] | None = None) -> tuple[int | None, int | None]:
+    """Return the answer-required and answered tech group counts, or ``None`` when a post has none."""
+    item = item or {}
+    required = _group_count(_merged_value(post, item, "requiredTechGroupCount"))
+    answered = _group_count(_merged_value(post, item, "answeredTechGroupCount"))
+    return required, answered
+
+
+def answer_status(post: dict[str, Any], item: dict[str, Any] | None = None) -> str:
+    """Return devcenter's answer status: RESOLVED, COMPLETED, PENDING or NONE.
+
+    Matches BoardPostAnswerStatus: judged only for posts with at least one answer-required tech
+    group, and RESOLVED is the author-marked resolved flag regardless of answer progress.
+    """
+    item = item or {}
+    if bool(_merged_value(post, item, "resolved")):
+        return ANSWER_STATUS_RESOLVED
+    required, answered = answer_group_counts(post, item)
+    if required is None or required <= 0:
+        return ANSWER_STATUS_NONE
+    return ANSWER_STATUS_COMPLETED if (answered or 0) >= required else ANSWER_STATUS_PENDING
 
 
 def build_reference_id(source: str, parent_id: int | str, post_id: int | str) -> str:
@@ -132,12 +171,18 @@ def build_metadata(
         "project_name": _text(project.get("name")),
         "post_id": _required_value(post.get("id"), "post_id"),
         "post_type": _post_type(post),
-        "resolved": bool(post.get("resolved")),
+        "resolved": bool(_merged_value(post, item, "resolved")),
+        "answer_status": answer_status(post, item),
         "comment_count": comment_count,
         "author": _author(post),
         "created_time": format_timestamp(post.get("createdTime")),
         "updated_time": format_timestamp(post.get("updatedTime")),
     }
+    required, answered = answer_group_counts(post, item)
+    if required is not None:
+        metadata["required_tech_group_count"] = required
+    if answered is not None:
+        metadata["answered_tech_group_count"] = answered
     if board_source == "STORY":
         for key, payload_key in (("story_id", "storyId"), ("story_name", "storyName"), ("issue_key", "issueKey")):
             value = _merged_value(post, item, payload_key)
