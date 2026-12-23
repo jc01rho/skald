@@ -81,6 +81,7 @@ const UpdateMemoRequest = z.object({
     source: z.string().max(255).optional().nullable(),
     expiration_date: z.coerce.date().optional().nullable(),
     content: z.string().optional().nullable(),
+    tags: z.array(z.string()).optional().nullable(),
 })
 
 const MemoExactRevisionQuery = z.object({
@@ -410,10 +411,9 @@ export const updateMemo = async (req: Request, res: Response) => {
                 memo.processing_status = 'received'
 
                 await em.nativeDelete(MemoSummary, { memo })
-                await em.nativeDelete(MemoTag, { memo })
                 await em.nativeDelete(MemoChunk, { memo })
                 await em.nativeDelete(MemoParentChunk, { memo })
-            } else {
+            } else if (field !== 'tags') {
                 if (validatedData.data[field] === null || validatedData.data[field] === undefined) {
                     continue
                 }
@@ -421,6 +421,14 @@ export const updateMemo = async (req: Request, res: Response) => {
                 memo[field] = validatedData.data[field]
                 memoUpdated = true
             }
+        }
+
+        // Tags are rows of their own: replaced when sent, kept otherwise, because processing does not rebuild them.
+        const { tags } = validatedData.data
+        if (tags !== undefined && tags !== null) {
+            await em.nativeDelete(MemoTag, { memo })
+            em.persist(tags.map((tag) => em.create(MemoTag, { uuid: crypto.randomUUID(), memo, tag, project })))
+            memoUpdated = true
         }
 
         if (memoUpdated) {
