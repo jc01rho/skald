@@ -23,6 +23,22 @@ const MEMO_SUMMARY_AGENT_INSTRUCTIONS = `
 `
 
 /**
+ * The model sometimes answers with the summary itself instead of the requested JSON. Such a reply is
+ * accepted only when nothing in it looks like a JSON envelope, so a broken envelope still fails.
+ */
+function parseSummaryReply(reply: string): unknown {
+    try {
+        return JSON.parse(reply)
+    } catch (error) {
+        if (!reply || reply.startsWith('{') || reply.startsWith('```') || reply.includes('"summary"')) {
+            throw error
+        }
+        console.warn(`[MemoSummaryAgent] Reply was not JSON, using it as the summary (length: ${reply.length})`)
+        return { summary: reply }
+    }
+}
+
+/**
  * Creates a memo summary agent that generates concise summaries of memo content
  * @returns An agent that can summarize memo content
  */
@@ -65,13 +81,10 @@ export function createMemoSummaryAgent() {
 
                 const responseText = response.content?.toString().trim() || ''
                 const cleanedJson = responseText
-                    .replace(/^```json?\n?/i, '')
+                    .replace(/^```(?:json)?\s*/i, '')
                     .replace(/\n?```$/i, '')
                     .trim()
-                // The model sometimes answers with the summary itself instead of the requested JSON.
-                const parsed =
-                    cleanedJson && !cleanedJson.startsWith('{') ? { summary: cleanedJson } : JSON.parse(cleanedJson)
-                const result = MemoSummaryOutputSchema.parse(parsed)
+                const result = MemoSummaryOutputSchema.parse(parseSummaryReply(cleanedJson))
 
                 console.log(`[MemoSummaryAgent] Summary generation successful`)
                 return result as MemoSummaryOutput
