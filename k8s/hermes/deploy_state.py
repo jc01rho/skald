@@ -1115,7 +1115,13 @@ def fetch_ghcr_manifest(digest: str) -> tuple[str, bytes]:
             f"https://ghcr.io/v2/jc01rho/hermes-gateway/manifests/{digest}",
             headers={
                 "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json",
+                # CI pushes an OCI index when the runner's Docker uses the containerd image store.
+                "Accept": ", ".join((
+                    "application/vnd.oci.image.index.v1+json",
+                    "application/vnd.oci.image.manifest.v1+json",
+                    "application/vnd.docker.distribution.manifest.list.v2+json",
+                    "application/vnd.docker.distribution.manifest.v2+json",
+                )),
             },
         )
         with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
