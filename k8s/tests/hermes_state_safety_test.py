@@ -1407,3 +1407,42 @@ def test_conclusive_candidate_invariant_drift_attempts_restore(monkeypatch):
         state.ordinary_dispatch({"subject": candidate})
     assert caught.value.code == 65
     assert patches == [[{"old": prior, "new": candidate}], [{"old": candidate, "new": prior}]]
+
+
+def test_ghcr_manifest_lookup_accepts_oci_index_and_single_manifest(monkeypatch):
+    state = load_state()
+    monkeypatch.delenv("HERMES_TEST_GHCR_FIXTURE", raising=False)
+    digest = "sha256:" + "a" * 64
+    stored_type = ""
+
+    class Response:
+        status = 200
+        headers = {"Docker-Content-Digest": digest}
+
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self):
+            return self.body
+
+    class Opener:
+        def open(self, request, timeout):
+            if isinstance(request, str):
+                return Response(b'{"token":"pull"}')
+            # GHCR answers 404 when the stored media type is not accepted.
+            if stored_type not in request.get_header("Accept").split(", "):
+                raise state.urllib.error.HTTPError(request.full_url, 404, "manifest unknown", None, None)
+            return Response(b'{"schemaVersion":2}')
+
+    monkeypatch.setattr(state.urllib.request, "build_opener", lambda *_handlers: Opener())
+    for stored_type in (
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ):
+        assert state.fetch_ghcr_manifest(digest) == (digest, b'{"schemaVersion":2}')
