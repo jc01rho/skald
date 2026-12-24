@@ -181,6 +181,12 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     assert "subPath: SOUL.md" in manifest
     assert "key: SOUL.md" in manifest
     configmap = (ROOT.parent / "k8s" / "hermes-gateway-configmap.yaml.example").read_text()
+    # Discord users must never see tool names or search queries while Parrot works.
+    assert 'tool_progress: "off"' in config
+    assert "tool_progress: 'off'" in configmap
+    for source in (config, configmap):
+        assert "busy_ack_detail: false" in source
+        assert "long_running_notifications: generic" in source
     assert "https://spms.sparrow.me.kr/enterprise/information/<id>" in configmap
     assert "/information/1337" in configmap
     assert "https://spms.sparrow.me.kr/enterprise/information/1337" in configmap

@@ -38,8 +38,41 @@ platforms:
 platform_toolsets:
   discord: []
 agent:
+  gateway_notify_interval: 8
   disabled_toolsets:
     - kanban
+
+# Users see one self-editing status line instead of tool names and search queries.
+# The phrase rotates every agent.gateway_notify_interval seconds.
+display:
+  platforms:
+    discord:
+      tool_progress: "off"
+      busy_ack_detail: false
+      long_running_notifications: generic
+      status_phrases:
+        mode: replace
+        status:
+          - "흩어진 대화를 주섬주섬 모으는 중…"
+          - "명세서와 눈싸움하는 중…"
+          - "옛날 스레드에 쌓인 먼지를 터는 중…"
+          - "결과를 놓고 진지하게 고민하는 중…"
+          - "거의 다 왔다고 믿는 중…"
+          - "단서를 벽에 붙이고 빨간 실로 잇는 중…"
+          - "어디서 본 것 같은데, 기억을 더듬는 중…"
+          - "기록 보관소 사다리를 오르내리는 중…"
+          - "비슷하게 생긴 이슈들을 구별하는 중…"
+          - "돋보기를 닦고 다시 들여다보는 중…"
+          - "부리로 자료를 한 장씩 넘기는 중…"
+          - "횃대에 앉아 생각을 정리하는 중…"
+          - "과거의 누군가가 남긴 힌트를 해독하는 중…"
+          - "근거 없는 말은 삼키고 근거를 찾는 중…"
+          - "퍼즐 조각을 이리저리 돌려 보는 중…"
+          - "아는 척하지 않으려고 한 번 더 확인하는 중…"
+          - "찾은 내용을 보기 좋게 줄 세우는 중…"
+          - "앵무새답지 않게 신중히 말을 고르는 중…"
+          - "커피 없이 집중력을 끌어모으는 중…"
+          - "멈춘 것 아닙니다, 골똘히 생각하는 중…"
 
 mcp_servers:
   sparrow-function-spec:
