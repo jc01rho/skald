@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 from plugins.platforms.discord.adapter import DiscordAdapter
@@ -40,3 +41,24 @@ failures = [name for name, (msg, expected) in cases.items() if adapter()._self_i
 if failures:
     raise SystemExit(f"Discord role-mention patch check failed: {failures}")
 print(f"discord role-mention check passed ({len(cases)} cases)")
+
+# The same downstream patch lets the gateway remove its progress bubble after the answer.
+deleted = []
+
+
+async def delete(message_id: int) -> None:
+    if message_id == 404:
+        raise RuntimeError("Unknown Message")
+    deleted.append(message_id)
+
+
+bot = adapter()
+bot.platform = SimpleNamespace(value="discord")
+bot._client.get_channel = lambda channel_id: SimpleNamespace(
+    get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete(message_id))
+)
+if asyncio.run(bot.delete_message("1", "42")) is not True or deleted != [42]:
+    raise SystemExit("Discord delete_message patch check failed: message was not deleted")
+if asyncio.run(bot.delete_message("1", "404")) is not False:
+    raise SystemExit("Discord delete_message patch check failed: API failure must return False")
+print("discord delete_message check passed")

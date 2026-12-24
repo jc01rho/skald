@@ -43,13 +43,14 @@ agent:
     - kanban
 
 # Users see one self-editing status line instead of tool names and search queries.
-# The phrase rotates every agent.gateway_notify_interval seconds.
+# The phrase rotates every agent.gateway_notify_interval seconds and is deleted after the answer.
 display:
   platforms:
     discord:
       tool_progress: "off"
       busy_ack_detail: false
       long_running_notifications: generic
+      cleanup_progress: true
       status_phrases:
         mode: replace
         status:

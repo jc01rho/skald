@@ -14,10 +14,29 @@ index a2a02219ca..6fc7269a2a 100644
  
  
 diff --git a/plugins/platforms/discord/adapter.py b/plugins/platforms/discord/adapter.py
-index 8610268cb3..66b858e05f 100644
+index 8610268cb3..90b16597de 100644
 --- a/plugins/platforms/discord/adapter.py
 +++ b/plugins/platforms/discord/adapter.py
-@@ -5178,13 +5178,39 @@ class DiscordAdapter(DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceIn
+@@ -3530,6 +3530,18 @@ class DiscordAdapter(DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceIn
+             logger.error("[%s] Failed to edit Discord message %s: %s", self.name, message_id, e, exc_info=True)
+             return SendResult(success=False, error=str(e))
+ 
++    async def delete_message(self, chat_id: str, message_id: str) -> bool:
++        """Delete a bot-posted message (temporary progress bubbles); failures are non-fatal."""
++        if not self._client:
++            return False
++        try:
++            channel = await self._resolve_channel(chat_id)
++            await channel.get_partial_message(int(message_id)).delete()
++            return True
++        except Exception as e:
++            logger.warning("[%s] Failed to delete Discord message %s: %s", self.name, message_id, e)
++            return False
++
+     @staticmethod
+     def _is_reply_reference_rejected(err: Exception) -> bool:
+         """Discord refused the reply anchor: system-message target (50035) or deleted target (10008)."""
+@@ -5178,13 +5190,39 @@ class DiscordAdapter(DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceIn
          content = getattr(message, "content", "") or ""
          return {match.group(1) for match in re.finditer(r"<@!?(\d+)>", content)}
  
@@ -59,7 +78,7 @@ index 8610268cb3..66b858e05f 100644
  
      def _self_is_raw_mentioned(self, message: Any) -> bool:
          """True only for a literal ``<@bot>`` token: reply-pings add us to ``message.mentions``
-@@ -6175,6 +6201,9 @@ class DiscordAdapter(DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceIn
+@@ -6175,6 +6213,9 @@ class DiscordAdapter(DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceIn
              if self._client.user:
                  normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
                  normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
@@ -70,7 +89,7 @@ index 8610268cb3..66b858e05f 100644
          if not isinstance(message.channel, discord.DMChannel):
              channel_ids = {str(message.channel.id)}
 diff --git a/pyproject.toml b/pyproject.toml
-index 5145f275d1..20ddde0f4c 100644
+index 5145f275d1..1c0c5dfc8e 100644
 --- a/pyproject.toml
 +++ b/pyproject.toml
 @@ -38,7 +38,7 @@ dependencies = [
@@ -100,3 +119,30 @@ index 5145f275d1..20ddde0f4c 100644
    # HEIF/HEIC/AVIF decode for the vision tools. iPhone photos and screenshots
    # are HEIC (frequently mislabeled .jpg by upload pipelines); Pillow has no
    # built-in HEIF codec, so without this the vision resolver rejects them as
+@@ -393,7 +393,7 @@ pty = []
+ # unaffected — the two distributions install side by side under different
+ # module names.
+ mcp = [
+-  "mcp==2.0.0",
++  "mcp==2.2.0",
+   "httpx2==2.12.0",
+   "starlette==1.3.1",
+ ] # starlette: CVE-2026-48710
+@@ -408,7 +408,7 @@ teams = [
+ # Computer use talks to PM's pinned cua-driver over MCP stdio. This extra
+ # provides the MCP client, independently of the native driver package.
+ computer-use = [
+-  "mcp==2.0.0",
++  "mcp==2.2.0",
+   "httpx2==2.12.0",
+   "starlette==1.3.1",
+ ] # starlette: CVE-2026-48710
+@@ -530,7 +530,7 @@ dev = [
+   "debugpy==1.8.20",
+   "pytest==9.1.1",
+   "pytest-asyncio==1.3.0",
+-  "mcp==2.0.0",
++  "mcp==2.2.0",
+   "httpx2==2.12.0",
+   "starlette==1.3.1",
+   "ty==0.0.82",
