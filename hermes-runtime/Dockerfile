@@ -6,16 +6,16 @@ ARG HERMES_REVISION=d923a5eb487a17c0a68801bba9ef0f56c81040a8
 ARG BUN_VERSION=1.3.14
 ARG BUN_LINUX_X64_SHA256=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
 ARG HERMES_DOWNSTREAM_PATCH=patches/d923a5eb-downstream.patch
-ARG HERMES_DOWNSTREAM_PATCH_SHA256=1360310a89d7ebed3abcf99c533a02a48c88d7db40f82d684e33c4868c59582d
+ARG HERMES_DOWNSTREAM_PATCH_SHA256=b8198acec657983fe616aeaba5f5d7a2b0756a56b2819d85cb07974246801b82
 # Fixed releases for the HIGH/CRITICAL advisories (pyjwt CVE-2026-102266..102273,
 # backported from upstream main together with the PyJWT pin in the downstream patch;
 # aiohttp CVE-2026-111064, tornado GHSA-c2m8-h5v5-343r, urllib3 CVE-2026-97687/97689,
-# brotlicffi CVE-2026-111497, certifi GHSA-6q48-6c7w-9gw2 and the Pillow 12.3.0 CVEs;
-# certifi and Pillow are exact core pins, so the downstream patch raises them together)
+# brotlicffi CVE-2026-111497, mcp CVE-2026-115563, certifi GHSA-6q48-6c7w-9gw2 and the Pillow 12.3.0 CVEs;
+# certifi, mcp and Pillow are exact pins, so the downstream patch raises them together)
 # that upstream v0.22.2 still locks at vulnerable versions. browser-harness 0.1.13
 # (latest) pins pillow==12.3.0 exactly, so the only pip-check finding tolerated below
 # is that one mismatch; upstream main overrides it the same way.
-ARG HERMES_SECURITY_OVERLAY="aiohttp==3.14.4 brotlicffi==1.2.1.0 certifi==2026.10.18 pillow==13.0.0 pyjwt==2.15.1 tornado==6.5.9 urllib3==2.8.0"
+ARG HERMES_SECURITY_OVERLAY="aiohttp==3.14.4 brotlicffi==1.2.1.0 certifi==2026.10.18 mcp==2.2.0 pillow==13.0.0 pyjwt==2.15.1 tornado==6.5.9 urllib3==2.8.0"
 # The frozen uv environment is the runtime; never let Hermes 0.22+ re-sync
 # dependencies or fetch node/npm/ripgrep from the network at start-up.
 ENV HERMES_HOME=/var/lib/hermes \

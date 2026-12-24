@@ -70,12 +70,12 @@ def test_downstream_patch_is_pinned_and_upstream_dependencies_are_frozen():
     pyproject_hunk = patch.split("diff --git a/pyproject.toml b/pyproject.toml", 1)[1].split("diff --git", 1)[0]
     changed = [line for line in pyproject_hunk.splitlines() if line[:1] in ("+", "-") and not line.startswith(("+++", "---"))]
     added = [line for line in changed if line.startswith("+")]
-    assert len(changed) == 2 * len(added) and len(added) == 3
+    assert len(changed) == 2 * len(added) and len(added) == 6
     pins = {
         match.group(1).lower(): match.group(2)
         for match in (re.search(r'"([A-Za-z0-9_.-]+)(?:\[[a-z]+\])?==([0-9.]+)', line) for line in added)
     }
-    assert set(pins) == {"certifi", "pillow", "pyjwt"}
+    assert set(pins) == {"certifi", "mcp", "pillow", "pyjwt"}
     assert all(f"{name}=={version}" in overlay for name, version in pins.items())
     assert f"`browser-harness` requires `pillow==12.3.0`, but `{pins['pillow']}` is installed" in dockerfile
     assert "diff --git a/uv.lock b/uv.lock" not in patch
@@ -187,6 +187,7 @@ def test_image_layout_and_http_functional_spec_mcp_contract():
     for source in (config, configmap):
         assert "busy_ack_detail: false" in source
         assert "long_running_notifications: generic" in source
+        assert "cleanup_progress: true" in source
     assert "https://spms.sparrow.me.kr/enterprise/information/<id>" in configmap
     assert "/information/1337" in configmap
     assert "https://spms.sparrow.me.kr/enterprise/information/1337" in configmap
