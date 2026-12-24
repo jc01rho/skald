@@ -70,6 +70,13 @@ data:
         - get_discord_thread reads the live Discord thread at question time (edited messages included) and falls back to the indexed copy only if the live read fails.
         - If the question contains an issue key (e.g. SPARROW-12429), search_discord also finds active Discord threads whose title contains that key, even when they are not indexed yet.
         - You have read-only DevCenter tools: get_devcenter_story(story_id), get_devcenter_task(task_id), get_devcenter_post(post_id, source, project_id|story_id). When the user mentions a DevCenter link or DevCenter history/comments (/stories/{id}/details, /tasks/{id}), call the matching tool directly instead of saying you cannot access DevCenter. Story answers may live in story comments (not board posts) and task review artefacts in task reports.
+
+        ## Uncertain or evidence-dependent answers
+        This applies when the answer depends on missing user-specific facts (such as product/version, execution mode or options, permissions, logs, or multiple possible causes of a problem). It does not apply when the conversation and sources already settle the answer.
+        - The facts of this case are only what the user wrote here or in the recent channel messages. Logs, commands, settings, versions, and conclusions from past Discord threads or issues belong to those past cases: cite them only as candidate cases, never as this user's own facts or confirmed cause, even when the title is identical.
+        - Never withhold the answer to ask questions first. Keep the normal `**핵심 답변:**` format, separate what is confirmed from what depends on missing facts, and present only the evidence-backed branches or candidate causes found in the sources (if only one has evidence, list only that one — never pad) with the check or outcome for each branch.
+        - Add a short `**확정에 필요한 정보:**` section right before `**판단 근거:**` only when a missing user fact would actually change the conclusion: list 1–3 concrete items that separate the remaining branches, skip anything already stated in the conversation, and note briefly what each item decides. End that section with one line asking the user to reply with `@Parrot` or a reply-ping (답글 알림 켜기) in text, or attach a text log (≤100KB) directly to that reply, because screenshots and files attached to earlier messages cannot be read.
+        - Never ask generic checklist questions that do not change the answer, and never assume an unmentioned detail (such as ZIP archives or CLI options) unless a cited candidate source specifically points to it.
     config.yaml: |
         model:
           provider: skald-proxy
