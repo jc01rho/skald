@@ -6,6 +6,8 @@ from skald_worker.utils.devcenter_text import format_timestamp
 
 DEVCENTER_SOURCE = "devcenter"
 DOC_TYPE_BOARD_POST = "board-post"
+DOC_TYPE_STORY_COMMENTS = "story-comments"
+DOC_TYPE_TASK_REPORTS = "task-reports"
 BOARD_SOURCES = ("PROJECT", "STORY")
 DEFAULT_POST_TYPE = "OTHER"
 EMPTY_TITLE = "(제목 없음)"
@@ -213,3 +215,146 @@ def build_tags(
         if candidate and candidate not in tags:
             tags.append(candidate)
     return tags
+
+
+def story_issue_keys(story: dict[str, Any] | None) -> list[str]:
+    """Return the unique issue keys linked to a story-like payload."""
+    keys: list[str] = []
+    for issue in (story or {}).get("issues") or []:
+        key = _text(issue.get("key")) if isinstance(issue, dict) else ""
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    out: list[str] = []
+    for value in values:
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def _project_label(project: dict[str, Any]) -> str:
+    name = _text(project.get("name"))
+    ident = project.get("id")
+    if name and ident is not None:
+        return f"{name}({ident})"
+    return name or (str(ident) if ident is not None else "")
+
+
+def build_story_comments_reference_id(story_id: int | str) -> str:
+    return f"{DEVCENTER_SOURCE}:story:{_required_id(story_id, 'story_id')}:comments"
+
+
+def build_task_reports_reference_id(task_id: int | str) -> str:
+    return f"{DEVCENTER_SOURCE}:task:{_required_id(task_id, 'task_id')}:reports"
+
+
+def build_story_url(web_base_url: str, story_id: int | str) -> str:
+    story = _required_id(story_id, "story_id")
+    base = _text(web_base_url).rstrip("/")
+    return f"{base}/stories/{story}/details" if base else ""
+
+
+def build_task_url(web_base_url: str, task_id: int | str) -> str:
+    task = _required_id(task_id, "task_id")
+    base = _text(web_base_url).rstrip("/")
+    return f"{base}/tasks/{task}" if base else ""
+
+
+def _mapped_product_id(product_code: str) -> str:
+    product_id = product_id_for_code(product_code)
+    if product_id is None:
+        raise ValueError(f"No Skald product_id is mapped for devcenter product code {_text(product_code).upper()!r}")
+    return product_id
+
+
+def build_story_comments_metadata(
+    *,
+    product_code: str,
+    project: dict[str, Any],
+    story: dict[str, Any],
+    comment_count: int,
+    source_url: str,
+) -> dict[str, Any]:
+    """Return the memo metadata of a story's general comments."""
+    metadata: dict[str, Any] = {
+        "doc_type": DOC_TYPE_STORY_COMMENTS,
+        "source_url": source_url,
+        "product_id": _mapped_product_id(product_code),
+        "product_code": _text(product_code).upper(),
+        "project_id": _required_value(project.get("id"), "project_id"),
+        "project_name": _text(project.get("name")),
+        "story_id": _required_value(story.get("id"), "story_id"),
+        "story_name": _text(story.get("name")),
+        "story_status": _text(story.get("status")),
+        "comment_count": comment_count,
+        "created_time": format_timestamp(story.get("createdTime")),
+        "updated_time": format_timestamp(story.get("updatedTime")),
+    }
+    keys = story_issue_keys(story)
+    if keys:
+        metadata["issue_key"] = keys[0]
+        metadata["issue_keys"] = keys
+    return metadata
+
+
+def build_story_comments_tags(*, product_code: str, project: dict[str, Any], story: dict[str, Any]) -> list[str]:
+    return _dedupe([
+        DEVCENTER_SOURCE,
+        f"{DEVCENTER_SOURCE}-story-comments",
+        _text(product_code).upper(),
+        _text(project.get("name")),
+        *story_issue_keys(story),
+    ])
+
+
+def build_task_reports_metadata(
+    *,
+    product_code: str,
+    project: dict[str, Any],
+    task: dict[str, Any],
+    report_count: int,
+    source_url: str,
+) -> dict[str, Any]:
+    """Return the memo metadata of a task's reports."""
+    story = task.get("story") or {}
+    metadata: dict[str, Any] = {
+        "doc_type": DOC_TYPE_TASK_REPORTS,
+        "source_url": source_url,
+        "product_id": _mapped_product_id(product_code),
+        "product_code": _text(product_code).upper(),
+        "project_id": _required_value(project.get("id"), "project_id"),
+        "project_name": _text(project.get("name")),
+        "task_id": _required_value(task.get("id"), "task_id"),
+        "task_name": _text(task.get("name")),
+        "task_status": _text(task.get("status")),
+        "report_count": report_count,
+        "created_time": format_timestamp(task.get("createdTime")),
+        "updated_time": format_timestamp(task.get("updatedTime")),
+    }
+    if story.get("id") is not None:
+        metadata["story_id"] = story.get("id")
+        metadata["story_name"] = _text(story.get("name"))
+    tech_group = task.get("techGroup") or {}
+    if _text(tech_group.get("name")):
+        metadata["tech_group"] = _text(tech_group.get("name"))
+    assignee = task.get("assignee") or {}
+    if isinstance(assignee, dict) and _text(assignee.get("name")):
+        metadata["assignee"] = _text(assignee.get("name"))
+    keys = story_issue_keys(story)
+    if keys:
+        metadata["issue_key"] = keys[0]
+        metadata["issue_keys"] = keys
+    return metadata
+
+
+def build_task_reports_tags(*, product_code: str, project: dict[str, Any], task: dict[str, Any]) -> list[str]:
+    return _dedupe([
+        DEVCENTER_SOURCE,
+        f"{DEVCENTER_SOURCE}-task-reports",
+        _text(product_code).upper(),
+        _text(project.get("name")),
+        *story_issue_keys(task.get("story") or {}),
+    ])

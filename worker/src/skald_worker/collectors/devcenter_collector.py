@@ -15,10 +15,22 @@ from skald_worker.utils.devcenter_mapping import (
     build_metadata,
     build_reference_id,
     build_source_url,
+    build_story_comments_metadata,
+    build_story_comments_reference_id,
+    build_story_comments_tags,
+    build_story_url,
     build_tags,
+    build_task_reports_metadata,
+    build_task_reports_reference_id,
+    build_task_reports_tags,
+    build_task_url,
     product_id_for_code,
 )
-from skald_worker.utils.devcenter_markdown import render_post_markdown
+from skald_worker.utils.devcenter_markdown import (
+    render_post_markdown,
+    render_story_comments_markdown,
+    render_task_reports_markdown,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -140,6 +152,69 @@ class DevcenterCollector:
             post_id=post_id,
         )
         title, content, reference_id, metadata, tags = self.build_memo(project, item, post, comments)
+        return await self._upsert(
+            title=title,
+            content=content,
+            reference_id=reference_id,
+            metadata=metadata,
+            tags=tags,
+            log_fields={"project_id": project_id, "post_id": post_id},
+        )
+
+    def build_story_comments_memo(
+        self,
+        project: dict[str, Any],
+        story: dict[str, Any],
+        comments: list[dict[str, Any]],
+    ) -> tuple[str, str, str, dict[str, Any], list[str]]:
+        """Return ``(title, content, reference_id, metadata, tags)`` for a story's general comments."""
+        product_code = project["product"]["code"]
+        source_url = build_story_url(self.web_base_url, story["id"])
+        title = f"[스토리 댓글] {str(story.get('name') or '').strip() or '(제목 없음)'}"
+        content = render_story_comments_markdown(story, comments, source_url)
+        metadata = build_story_comments_metadata(
+            product_code=product_code,
+            project=project,
+            story=story,
+            comment_count=len(comments),
+            source_url=source_url,
+        )
+        tags = build_story_comments_tags(product_code=product_code, project=project, story=story)
+        reference_id = build_story_comments_reference_id(story["id"])
+        return title, content, reference_id, metadata, tags
+
+    def build_task_reports_memo(
+        self,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        reports: list[dict[str, Any]],
+    ) -> tuple[str, str, str, dict[str, Any], list[str]]:
+        """Return ``(title, content, reference_id, metadata, tags)`` for a task's reports."""
+        product_code = project["product"]["code"]
+        source_url = build_task_url(self.web_base_url, task["id"])
+        title = f"[태스크 보고서] {str(task.get('name') or '').strip() or '(제목 없음)'}"
+        content = render_task_reports_markdown(task, reports, source_url)
+        metadata = build_task_reports_metadata(
+            product_code=product_code,
+            project=project,
+            task=task,
+            report_count=len(reports),
+            source_url=source_url,
+        )
+        tags = build_task_reports_tags(product_code=product_code, project=project, task=task)
+        reference_id = build_task_reports_reference_id(task["id"])
+        return title, content, reference_id, metadata, tags
+
+    async def _upsert(
+        self,
+        *,
+        title: str,
+        content: str,
+        reference_id: str,
+        metadata: dict[str, Any],
+        tags: list[str],
+        log_fields: dict[str, Any],
+    ) -> dict[str, Any]:
         waits = 0
         while True:
             try:
@@ -156,12 +231,45 @@ class DevcenterCollector:
                     raise
                 waits += 1
                 logger.warning(
-                    "Skald circuit open; waiting before retrying devcenter post",
-                    project_id=project_id,
-                    post_id=post_id,
+                    "Skald circuit open; waiting before retrying devcenter item",
                     wait_seconds=exc.recovery_time,
+                    **log_fields,
                 )
                 await asyncio.sleep(exc.recovery_time)
+
+    async def sync_story_comments(
+        self,
+        project: dict[str, Any],
+        story: dict[str, Any],
+        comments: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Upsert one story's general comments as a ``devcenter`` memo."""
+        title, content, reference_id, metadata, tags = self.build_story_comments_memo(project, story, comments)
+        return await self._upsert(
+            title=title,
+            content=content,
+            reference_id=reference_id,
+            metadata=metadata,
+            tags=tags,
+            log_fields={"project_id": project.get("id"), "story_id": story.get("id")},
+        )
+
+    async def sync_task_reports(
+        self,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        reports: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Upsert one task's reports as a ``devcenter`` memo."""
+        title, content, reference_id, metadata, tags = self.build_task_reports_memo(project, task, reports)
+        return await self._upsert(
+            title=title,
+            content=content,
+            reference_id=reference_id,
+            metadata=metadata,
+            tags=tags,
+            log_fields={"project_id": project.get("id"), "task_id": task.get("id")},
+        )
 
     async def sync_all(self) -> dict[str, int]:
         """Sync every post of the collected projects and return ``{"total", "processed", "failed"}``.
@@ -184,6 +292,16 @@ class DevcenterCollector:
         processed = 0
         failed_listings = 0
         failed_posts = 0
+
+        stories_by_project: dict[str, list[dict[str, Any]]] = {}
+        try:
+            for story in await self.client.list_stories():
+                parent = story.get("project") or {}
+                if parent.get("id") is not None:
+                    stories_by_project.setdefault(str(parent["id"]), []).append(story)
+        except Exception as exc:
+            logger.error("Failed to list devcenter stories", error=str(exc))
+            failed_listings += 1
 
         for project in projects:
             try:
@@ -209,6 +327,77 @@ class DevcenterCollector:
                         "Failed to sync devcenter post",
                         project_id=project.get("id"),
                         post_id=item.get("id"),
+                        error=str(exc),
+                    )
+                    failed_posts += 1
+                if self.request_delay > 0:
+                    await asyncio.sleep(self.request_delay)
+
+            for story in stories_by_project.get(str(project["id"]), []):
+                try:
+                    story_comments = await self.client.list_story_comments(story["id"])
+                except Exception as exc:
+                    attempted += 1
+                    failed_posts += 1
+                    logger.error(
+                        "Failed to list devcenter story comments",
+                        project_id=project.get("id"),
+                        story_id=story.get("id"),
+                        error=str(exc),
+                    )
+                    continue
+                if not story_comments:
+                    continue
+                attempted += 1
+                try:
+                    await self.sync_story_comments(project, story, story_comments)
+                    processed += 1
+                except CircuitBreakerError:
+                    raise
+                except Exception as exc:
+                    logger.error(
+                        "Failed to sync devcenter story comments",
+                        project_id=project.get("id"),
+                        story_id=story.get("id"),
+                        error=str(exc),
+                    )
+                    failed_posts += 1
+                if self.request_delay > 0:
+                    await asyncio.sleep(self.request_delay)
+
+            try:
+                tasks = await self.client.list_project_tasks(project["id"])
+            except Exception as exc:
+                logger.error("Failed to list devcenter tasks", project_id=project.get("id"), error=str(exc))
+                failed_listings += 1
+                tasks = []
+
+            for task in tasks:
+                try:
+                    reports = await self.client.list_task_reports(task["id"])
+                except Exception as exc:
+                    attempted += 1
+                    failed_posts += 1
+                    logger.error(
+                        "Failed to list devcenter task reports",
+                        project_id=project.get("id"),
+                        task_id=task.get("id"),
+                        error=str(exc),
+                    )
+                    continue
+                if not reports:
+                    continue
+                attempted += 1
+                try:
+                    await self.sync_task_reports(project, task, reports)
+                    processed += 1
+                except CircuitBreakerError:
+                    raise
+                except Exception as exc:
+                    logger.error(
+                        "Failed to sync devcenter task reports",
+                        project_id=project.get("id"),
+                        task_id=task.get("id"),
                         error=str(exc),
                     )
                     failed_posts += 1

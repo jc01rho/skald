@@ -15,7 +15,7 @@ data:
     # Jira collector is disabled until its Secret-backed credentials and site URL are configured.
     JIRA_SERVER: ''
     JIRA_URL: ''
-    JIRA_JQL_FILTER: 'TYPE IN (인시던트, 장애) AND updated >= -1d ORDER BY updated DESC'
+    JIRA_JQL_FILTER: 'TYPE IN (인시던트, 장애, 제품 요구사항) AND updated >= -1d ORDER BY updated DESC'
     JIRA_POLL_INTERVAL_MINUTES: '10'
     JIRA_ENABLED: 'false'
 

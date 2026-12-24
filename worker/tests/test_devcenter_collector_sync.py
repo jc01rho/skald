@@ -162,6 +162,8 @@ def _board_client(
     client.list_board_items.side_effect = list_board_items
     client.get_post.side_effect = get_post
     client.list_comments.side_effect = lambda source, project_id, story_id, post_id: COMMENTS
+    client.list_stories.return_value = []
+    client.list_project_tasks.return_value = []
     return client
 
 

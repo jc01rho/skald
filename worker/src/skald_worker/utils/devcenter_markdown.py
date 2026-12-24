@@ -9,6 +9,7 @@ from skald_worker.utils.devcenter_mapping import (
     ANSWER_STATUS_RESOLVED,
     answer_group_counts,
     answer_status,
+    story_issue_keys,
 )
 from skald_worker.utils.devcenter_text import format_timestamp, normalize_mentions
 
@@ -133,4 +134,103 @@ def render_post_markdown(
     if comments:
         rendered_comments = "\n\n---\n\n".join(render_comment(index, item) for index, item in enumerate(comments, 1))
         blocks.append(f"## 댓글 {len(comments)}개\n\n{rendered_comments}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def _named(label: str, value: Any) -> str:
+    """Render ``name(id)`` when both exist, otherwise whichever is present."""
+    obj = value if isinstance(value, dict) else {}
+    name = str(obj.get("name") or "").strip()
+    ident = obj.get("id")
+    if name and ident is not None:
+        return f"{name}({ident})"
+    return name or (str(ident) if ident is not None else "")
+
+
+def _person_name(value: Any) -> str:
+    if isinstance(value, dict):
+        return str(value.get("name") or "").strip()
+    return ""
+
+
+def render_report(index: int, report: dict[str, Any]) -> str:
+    """Render one task report like ``render_comment`` with the report title and reporter."""
+    reporter = _person_name(report.get("reporter")) or UNKNOWN_WRITER
+    created = format_timestamp(report.get("createdTime"))
+    updated = format_timestamp(report.get("updatedTime"))
+    edited = f" (수정 {updated})" if updated and updated != created else ""
+    title = str(report.get("title") or "").strip() or EMPTY_TITLE
+    note = normalize_mentions(report.get("note")).strip() or EMPTY_BODY
+    return f"### {index}. {title} · {reporter} · {created}{edited}\n\n{note}"
+
+
+def render_story_comments_markdown(
+    story: dict[str, Any],
+    comments: list[dict[str, Any]],
+    source_url: str = "",
+) -> str:
+    """Render a story's general comments (separate from its board posts)."""
+    name = str(story.get("name") or "").strip() or EMPTY_TITLE
+    header = ["> 출처: devcenter 스토리 댓글"]
+    if source_url.strip():
+        header.append(f"> 원문: {source_url.strip()}")
+    project = _named("프로젝트", story.get("project"))
+    if project:
+        header.append(f"> 프로젝트: {project}")
+    header.append(f"> 스토리: {name}({story.get('id')})")
+    keys = story_issue_keys(story)
+    if keys:
+        header.append("> 이슈키: " + ", ".join(keys))
+    status = str(story.get("status") or "").strip()
+    if status:
+        header.append(f"> 상태: {status}")
+    manager = _person_name(story.get("manager"))
+    if manager:
+        header.append(f"> 담당자: {manager}")
+    header.append(
+        f"> 작성: {format_timestamp(story.get('createdTime'))} / 최종수정: {format_timestamp(story.get('updatedTime'))}"
+    )
+    rendered = "\n\n---\n\n".join(render_comment(index, item) for index, item in enumerate(comments, 1))
+    blocks = [f"# [스토리 댓글] {name}", "\n".join(header), f"## 스토리 댓글 {len(comments)}개\n\n{rendered}"]
+    return "\n\n".join(blocks) + "\n"
+
+
+def render_task_reports_markdown(
+    task: dict[str, Any],
+    reports: list[dict[str, Any]],
+    source_url: str = "",
+) -> str:
+    """Render a task's review/design reports (and its goals/description) for Skald memos."""
+    name = str(task.get("name") or "").strip() or EMPTY_TITLE
+    header = ["> 출처: devcenter 태스크 보고서"]
+    if source_url.strip():
+        header.append(f"> 원문: {source_url.strip()}")
+    project = _named("프로젝트", task.get("project"))
+    if project:
+        header.append(f"> 프로젝트: {project}")
+    story = _named("스토리", task.get("story"))
+    if story:
+        header.append(f"> 스토리: {story}")
+    keys = story_issue_keys(task.get("story") or {})
+    if keys:
+        header.append("> 이슈키: " + ", ".join(keys))
+    header.append(f"> 태스크: {name}({task.get('id')})")
+    assignee = _person_name(task.get("assignee"))
+    if assignee:
+        header.append(f"> 담당자: {assignee}")
+    status = str(task.get("status") or "").strip()
+    if status:
+        header.append(f"> 상태: {status}")
+    header.append(
+        f"> 작성: {format_timestamp(task.get('createdTime'))} / 최종수정: {format_timestamp(task.get('updatedTime'))}"
+    )
+    blocks = [f"# [태스크 보고서] {name}", "\n".join(header)]
+    note = normalize_mentions(task.get("note")).strip()
+    if note:
+        blocks.append(f"## 태스크 설명\n\n{note}")
+    goals = [g for g in (task.get("goals") or []) if isinstance(g, dict) and str(g.get("note") or "").strip()]
+    if goals:
+        blocks.append("## 목표\n\n" + "\n".join(f"- [{g.get('type') or 'BASIC'}] {g.get('note')}" for g in goals))
+    rendered = "\n\n---\n\n".join(render_report(index, item) for index, item in enumerate(reports, 1))
+    blocks.append(f"## 보고서 {len(reports)}개\n\n{rendered}")
     return "\n\n".join(blocks) + "\n"

@@ -134,7 +134,8 @@ def hermes_snapshot(state):
     deployment = (ROOT / "k8s" / "hermes-gateway-deployment.yaml").read_text().replace("HERMES_IMAGE", "registry.example/hermes@sha256:" + "a" * 64)
     configmap = yaml.safe_dump({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"hermes-gateway-config","namespace":"skald"},"data":{"config.yaml":"x"}})
     data = {"deployment.yaml": deployment, "configmap.yaml": configmap}
-    record = {"schema_version":1,"kind":"hermes","namespace":"skald","captured_at":"2026-07-27T00:00:00Z","image":"registry.example/hermes@sha256:" + "a" * 64,"deployment":{"name":"hermes-gateway","data_key":"deployment.yaml","sha256":hashlib.sha256(deployment.encode()).hexdigest(),"replicas":1,"strategy":"Recreate","argv":["hermes","gateway","run"]},"configmap":{"name":"hermes-gateway-config","data_key":"configmap.yaml","sha256":hashlib.sha256(configmap.encode()).hexdigest()},"secret_ref":{"name":"hermes-gateway-secrets","required_keys":["DISCORD_BOT_TOKEN","OPENAI_API_KEY","SKALD_API_KEY","SKALD_PROJECT_ID"]},"smoke_profile":"hermes-functional-spec"}
+    required_keys = list(state.deployment_secret_keys(deployment, "hermes-gateway"))
+    record = {"schema_version":1,"kind":"hermes","namespace":"skald","captured_at":"2026-07-27T00:00:00Z","image":"registry.example/hermes@sha256:" + "a" * 64,"deployment":{"name":"hermes-gateway","data_key":"deployment.yaml","sha256":hashlib.sha256(deployment.encode()).hexdigest(),"replicas":1,"strategy":"Recreate","argv":["hermes","gateway","run"]},"configmap":{"name":"hermes-gateway-config","data_key":"configmap.yaml","sha256":hashlib.sha256(configmap.encode()).hexdigest()},"secret_ref":{"name":"hermes-gateway-secrets","required_keys":required_keys},"smoke_profile":"hermes-functional-spec"}
     digest = state.SNAPSHOT_CODEC.encode_snapshot(
         "hermes", record, {name: payload.encode() for name, payload in data.items()}
     )["snapshot_sha256"]
@@ -520,7 +521,15 @@ def test_secret_key_parser_includes_init_containers():
 def test_hermes_snapshot_secret_keys_are_structural_and_complete():
     state = load_state()
     rendered = (ROOT / "k8s" / "hermes-gateway-deployment.yaml").read_text().replace("HERMES_IMAGE", "registry.example/hermes@sha256:" + "a" * 64)
-    assert state.deployment_secret_keys(rendered, "hermes-gateway") == ("DISCORD_BOT_TOKEN", "OPENAI_API_KEY", "SKALD_API_KEY", "SKALD_PROJECT_ID")
+    assert state.deployment_secret_keys(rendered, "hermes-gateway") == (
+        "DEVCENTER_ACCESS_KEY",
+        "DISCORD_BOT_TOKEN",
+        "OPENAI_API_KEY",
+        "SKALD_API_KEY",
+        "SKALD_DISCORD_API_KEY",
+        "SKALD_DISCORD_PROJECT_ID",
+        "SKALD_PROJECT_ID",
+    )
 
 
 def test_snapshot_rejects_schema_and_artifact_drift(monkeypatch):

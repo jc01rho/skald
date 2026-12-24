@@ -181,7 +181,7 @@ annotations:
 | `JIRA_URL`                               | Jira browser base URL used for links/metadata                                  | optional                                                            |
 | `JIRA_USER`                              | Jira username                                                                  | optional                                                            |
 | `JIRA_PASSWORD`                          | Jira password/token                                                            | optional                                                            |
-| `JIRA_JQL_FILTER`                        | Default Jira issue filter                                                      | `TYPE IN (인시던트, 장애) AND updated >= -1d ORDER BY updated DESC` |
+| `JIRA_JQL_FILTER`                        | Default Jira issue filter                                                      | `TYPE IN (인시던트, 장애, 제품 요구사항) AND updated >= -1d ORDER BY updated DESC` |
 | `JIRA_POLL_INTERVAL_MINUTES`             | Jira sync interval                                                             | `10`                                                                |
 | `JIRA_ENABLED`                           | Enable Jira collector                                                          | `false` in tracked production fallback                              |
 | `SPMS_BASE_URL`                          | Non-secret SPMS/docs API URL                                                    | empty in tracked production fallback                                |
