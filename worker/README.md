@@ -129,7 +129,7 @@ See `src/skald_worker/config.py` for the full settings model.
 | `SKALD_PROJECT_ID`             | Target project for ingested memos               | empty                                                               |
 | `JIRA_SERVER`                  | Jira server URL used for API access             | empty                                                               |
 | `JIRA_URL`                     | Jira browser URL used for issue links           | empty                                                               |
-| `JIRA_JQL_FILTER`              | Default Jira sync filter                        | `TYPE IN (인시던트, 장애) AND updated >= -1d ORDER BY updated DESC` |
+| `JIRA_JQL_FILTER`              | Default Jira sync filter                        | `TYPE IN (인시던트, 장애, 제품 요구사항) AND updated >= -1d ORDER BY updated DESC` |
 | `JIRA_POLL_INTERVAL_MINUTES`   | Jira sync interval                              | `10`                                                                |
 | `SPMS_BASE_URL`                | Technical docs API base URL                     | empty                                                               |
 | `DOCS_SYNC_CRON_HOUR`          | Daily docs sync hour                            | `3`                                                                 |

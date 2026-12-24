@@ -84,6 +84,28 @@ class DevcenterClient:
         """
         return await self._get_all_pages(f"/projects/{project_id}/board/posts")
 
+    async def list_stories(self) -> list[dict[str, Any]]:
+        """Return every DevCenter story (callers group them by ``project.id``)."""
+        return await self._get_all_pages("/stories")
+
+    async def list_story_comments(self, story_id: int | str) -> list[dict[str, Any]]:
+        """Return the general comments of a story (not board posts) in API order."""
+        comments = await self.get_json(f"/stories/{story_id}/comments")
+        if not isinstance(comments, list):
+            raise ValueError(f"Devcenter comments for story {story_id} are not a JSON list")
+        return comments
+
+    async def list_project_tasks(self, project_id: int | str) -> list[dict[str, Any]]:
+        """Return every task of a project, including its story and work-profile context."""
+        return await self._get_all_pages("/tasks", {"projectId": project_id})
+
+    async def list_task_reports(self, task_id: int | str) -> list[dict[str, Any]]:
+        """Return the reports attached to a task in API order."""
+        reports = await self.get_json(f"/tasks/{task_id}/reports")
+        if not isinstance(reports, list):
+            raise ValueError(f"Devcenter reports for task {task_id} are not a JSON list")
+        return reports
+
     async def get_post(
         self,
         source: str,

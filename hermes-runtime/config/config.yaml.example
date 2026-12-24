@@ -55,6 +55,11 @@ mcp_servers:
       - /opt/discord-search-mcp/server.py
     env:
       DISCORD_MCP_BACKEND: skald
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN}
+      DISCORD_GUILD_ID: '991514728063062107'
+      DEVCENTER_BASE_URL: http://devcenter.sparrow.local/api/backend
+      DEVCENTER_WEB_URL: http://devcenter.sparrow.local
+      DEVCENTER_ACCESS_KEY: ${DEVCENTER_ACCESS_KEY}
       SKALD_DISCORD_API_KEY: ${SKALD_DISCORD_API_KEY}
       SKALD_DISCORD_PROJECT_ID: ${SKALD_DISCORD_PROJECT_ID}
     enabled: true

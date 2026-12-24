@@ -120,6 +120,13 @@ spec:
                                 name: hermes-gateway-secrets
                                 key: SKALD_DISCORD_PROJECT_ID
                                 optional: true
+                      # Read-only DevCenter lookup tools run in the same discord-search MCP process.
+                      - name: DEVCENTER_ACCESS_KEY
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: DEVCENTER_ACCESS_KEY
+                                optional: true
                   resources:
                       requests:
                           cpu: '250m'
