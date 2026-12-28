@@ -34,7 +34,7 @@ def test_functional_spec_mcp_uses_stateless_router_and_revision_workers():
         "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
     }
     assert worker["spec"]["replicas"] == 2
-    assert worker["spec"]["serviceName"] == "functional-spec-mcp-worker-7f15ca22"
+    assert worker["spec"]["serviceName"] == "functional-spec-mcp-worker-fa7fccd0"
     assert worker["spec"]["updateStrategy"] == {"type": "OnDelete"}
     assert router["spec"]["template"]["spec"]["imagePullSecrets"] == [
         {"name": "ghcr-pull-secret"}
@@ -55,10 +55,14 @@ def test_functional_spec_mcp_uses_stateless_router_and_revision_workers():
         "path": "/healthz",
         "port": "http",
     }
-    assert worker_container["lifecycle"]["preStop"]["httpGet"] == {
-        "path": "/drain",
-        "port": "http",
-    }
+    # /drain needs the session secret, which an httpGet hook cannot read from the environment.
+    pre_stop = worker_container["lifecycle"]["preStop"]["exec"]["command"]
+    assert pre_stop[:2] == ["bun", "-e"]
+    assert "/drain" in pre_stop[2] and "MCP_SESSION_SIGNING_SECRET" in pre_stop[2]
+    worker_env = {entry["name"] for entry in worker_container["env"]}
+    router_env = {entry["name"] for entry in router_container["env"]}
+    assert {"SKALD_API_KEY", "SKALD_DISCORD_API_KEY", "SKALD_DISCORD_PROJECT_ID"} <= worker_env
+    assert not any(name.startswith("SKALD_") for name in router_env)
     assert worker_container["env"][0] == {
         "name": "MCP_SESSION_POD_NAME",
         "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}},
@@ -74,16 +78,16 @@ def test_functional_spec_mcp_services_keep_initial_and_session_routing_separate(
     assert router["spec"]["selector"]["component"] == "functional-spec-mcp-router"
     assert worker["spec"]["clusterIP"] == "None"
     assert worker["spec"]["publishNotReadyAddresses"] is True
-    assert worker["metadata"]["name"] == "functional-spec-mcp-worker-7f15ca22"
-    assert initial["metadata"]["name"] == "functional-spec-mcp-worker-7f15ca22-active"
-    assert initial["spec"]["selector"]["revision"] == "7f15ca22"
+    assert worker["metadata"]["name"] == "functional-spec-mcp-worker-fa7fccd0"
+    assert initial["metadata"]["name"] == "functional-spec-mcp-worker-fa7fccd0-active"
+    assert initial["spec"]["selector"]["revision"] == "fa7fccd0"
 
 
 def test_functional_spec_mcp_config_has_no_stale_draining_revision():
     worker_config, router_config = load_documents(CONFIGMAP_PATH)
 
-    assert worker_config["metadata"]["name"] == "functional-spec-mcp-worker-config-7f15ca22"
-    assert router_config["data"]["MCP_ROUTER_ACTIVE_REVISION"] == "7f15ca22"
+    assert worker_config["metadata"]["name"] == "functional-spec-mcp-worker-config-fa7fccd0"
+    assert router_config["data"]["MCP_ROUTER_ACTIVE_REVISION"] == "fa7fccd0"
     assert router_config["data"]["MCP_ROUTER_DRAINING_REVISIONS"] == ""
 
 
@@ -116,7 +120,7 @@ def test_deploy_script_applies_and_waits_for_functional_spec_mcp():
     assert "jsonpath='{.status.updatedReplicas}'" in deploy_script
     assert "jsonpath='{.status.currentRevision}'" not in deploy_script
     assert (
-        'kubectl rollout status statefulset/functional-spec-mcp-worker-7f15ca22 '
+        'kubectl rollout status statefulset/functional-spec-mcp-worker-fa7fccd0 '
         '-n "$NAMESPACE"'
     ) not in deploy_script
     main_body = deploy_script[
