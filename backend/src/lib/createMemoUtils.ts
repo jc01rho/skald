@@ -400,9 +400,11 @@ export async function createNewMemo(memoData: MemoData, project: Project): Promi
                 throw error
             }
             const previousContentHash = existingMemo.content_hash ?? null
+            const titleChanged = existingMemo.title !== memoData.title
             const nextContentHash = memoData.content ? sha256(memoData.content) : null
             memo = await reuseExistingMemoForCreate(existingMemo, memoData, project)
-            shouldEnqueueProcessing = shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
+            shouldEnqueueProcessing =
+                titleChanged || shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
         }
     }
 
