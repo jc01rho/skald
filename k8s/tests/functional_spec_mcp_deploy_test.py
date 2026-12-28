@@ -34,7 +34,7 @@ def test_functional_spec_mcp_uses_stateless_router_and_revision_workers():
         "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
     }
     assert worker["spec"]["replicas"] == 2
-    assert worker["spec"]["serviceName"] == "functional-spec-mcp-worker-9d892f02"
+    assert worker["spec"]["serviceName"] == "functional-spec-mcp-worker-0e8d9f5a"
     assert worker["spec"]["updateStrategy"] == {"type": "OnDelete"}
     assert router["spec"]["template"]["spec"]["imagePullSecrets"] == [
         {"name": "ghcr-pull-secret"}
@@ -78,16 +78,16 @@ def test_functional_spec_mcp_services_keep_initial_and_session_routing_separate(
     assert router["spec"]["selector"]["component"] == "functional-spec-mcp-router"
     assert worker["spec"]["clusterIP"] == "None"
     assert worker["spec"]["publishNotReadyAddresses"] is True
-    assert worker["metadata"]["name"] == "functional-spec-mcp-worker-9d892f02"
-    assert initial["metadata"]["name"] == "functional-spec-mcp-worker-9d892f02-active"
-    assert initial["spec"]["selector"]["revision"] == "9d892f02"
+    assert worker["metadata"]["name"] == "functional-spec-mcp-worker-0e8d9f5a"
+    assert initial["metadata"]["name"] == "functional-spec-mcp-worker-0e8d9f5a-active"
+    assert initial["spec"]["selector"]["revision"] == "0e8d9f5a"
 
 
 def test_functional_spec_mcp_config_has_no_stale_draining_revision():
     worker_config, router_config = load_documents(CONFIGMAP_PATH)
 
-    assert worker_config["metadata"]["name"] == "functional-spec-mcp-worker-config-9d892f02"
-    assert router_config["data"]["MCP_ROUTER_ACTIVE_REVISION"] == "9d892f02"
+    assert worker_config["metadata"]["name"] == "functional-spec-mcp-worker-config-0e8d9f5a"
+    assert router_config["data"]["MCP_ROUTER_ACTIVE_REVISION"] == "0e8d9f5a"
     assert router_config["data"]["MCP_ROUTER_DRAINING_REVISIONS"] == ""
 
 
@@ -120,7 +120,7 @@ def test_deploy_script_applies_and_waits_for_functional_spec_mcp():
     assert "jsonpath='{.status.updatedReplicas}'" in deploy_script
     assert "jsonpath='{.status.currentRevision}'" not in deploy_script
     assert (
-        'kubectl rollout status statefulset/functional-spec-mcp-worker-9d892f02 '
+        'kubectl rollout status statefulset/functional-spec-mcp-worker-0e8d9f5a '
         '-n "$NAMESPACE"'
     ) not in deploy_script
     main_body = deploy_script[
