@@ -21,20 +21,20 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: functional-spec-mcp-worker-fa7fccd0
+  name: functional-spec-mcp-worker-035b9fec
   namespace: skald
   labels:
     app: skald
     component: functional-spec-mcp
     environment: production
-    revision: fa7fccd0
+    revision: 035b9fec
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
   selector:
     app: skald
     component: functional-spec-mcp-worker
-    revision: fa7fccd0
+    revision: 035b9fec
   ports:
     - name: http
       port: 8080
@@ -44,19 +44,19 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: functional-spec-mcp-worker-fa7fccd0-active
+  name: functional-spec-mcp-worker-035b9fec-active
   namespace: skald
   labels:
     app: skald
     component: functional-spec-mcp
     environment: production
-    revision: fa7fccd0
+    revision: 035b9fec
 spec:
   type: ClusterIP
   selector:
     app: skald
     component: functional-spec-mcp-worker
-    revision: fa7fccd0
+    revision: 035b9fec
   ports:
     - name: http
       port: 8080

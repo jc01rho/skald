@@ -1,15 +1,15 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: functional-spec-mcp-worker-fa7fccd0
+  name: functional-spec-mcp-worker-035b9fec
   namespace: skald
   labels:
     app: skald
     component: functional-spec-mcp-worker
     environment: production
-    revision: fa7fccd0
+    revision: 035b9fec
 spec:
-  serviceName: functional-spec-mcp-worker-fa7fccd0
+  serviceName: functional-spec-mcp-worker-035b9fec
   replicas: 2
   podManagementPolicy: Parallel
   updateStrategy:
@@ -18,14 +18,14 @@ spec:
     matchLabels:
       app: skald
       component: functional-spec-mcp-worker
-      revision: fa7fccd0
+      revision: 035b9fec
   template:
     metadata:
       labels:
         app: skald
         component: functional-spec-mcp-worker
         environment: production
-        revision: fa7fccd0
+        revision: 035b9fec
     spec:
       serviceAccountName: functional-spec-mcp
       automountServiceAccountToken: false
@@ -51,7 +51,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: functional-spec-mcp-worker
-          image: ghcr.io/jc01rho/sparrow-function-spec-mcp@sha256:fa7fccd00c6fc20412d0af274b6934adcf0c75f70bc6bfbc0f22f60af0b3c807
+          image: ghcr.io/jc01rho/sparrow-function-spec-mcp@sha256:035b9fec804fcb42f25421c8e283ba9a100bdb15de556d5b60d739d3682d2bae
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -59,7 +59,7 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: functional-spec-mcp-worker-config-fa7fccd0
+                name: functional-spec-mcp-worker-config-035b9fec
           env:
             - name: MCP_SESSION_POD_NAME
               valueFrom:
