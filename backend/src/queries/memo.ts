@@ -5,9 +5,14 @@ export const getTitleAndSummaryAndContentForMemoList = async (
     projectUuid: string,
     memoUuids: string[]
 ): Promise<Map<string, { title: string; summary: string; content: string; source_url: string }>> => {
-    const placeholders = memoUuids.length > 0 ? memoUuids.map(() => '?').join(', ') : ''
-    const extraWhereCondition = memoUuids.length > 0 ? `AND skald_memo.uuid IN (${placeholders})` : ''
-    const params = memoUuids.length > 0 ? [projectUuid, ...memoUuids] : [projectUuid]
+    // An empty list means the search found nothing. Without this, the query lost its uuid condition and
+    // read every memo of the project with its content, which also exhausted the shared memory of Postgres.
+    if (memoUuids.length === 0) {
+        return new Map()
+    }
+
+    const placeholders = memoUuids.map(() => '?').join(', ')
+    const params = [projectUuid, ...memoUuids]
     const memoProperties = await DI.em.getConnection().execute<
         {
             uuid: string
@@ -27,7 +32,7 @@ export const getTitleAndSummaryAndContentForMemoList = async (
         FROM skald_memo
         LEFT JOIN skald_memosummary ON skald_memo.uuid = skald_memosummary.memo_id
         LEFT JOIN skald_memocontent ON skald_memo.uuid = skald_memocontent.memo_id
-        WHERE skald_memo.project_id = ? ${extraWhereCondition}
+        WHERE skald_memo.project_id = ? AND skald_memo.uuid IN (${placeholders})
     `,
         params
     )
