@@ -248,3 +248,16 @@ def test_retire_deletes_every_idle_revision_without_touching_draining_list(tmp_p
     assert f"delete statefulset functional-spec-mcp-worker-{IDLE_REVISION}" in calls
     assert "patch configmap functional-spec-mcp-router-config" not in calls
     assert "rollout restart deployment/functional-spec-mcp-router" not in calls
+
+
+def test_retire_keeps_every_busy_revision_when_several_are_busy(tmp_path):
+    harness, log = _write_harness(tmp_path, busy_sessions=1)
+    kubectl = tmp_path / "bin" / "kubectl"
+    kubectl.write_text(kubectl.read_text().replace("else echo 0; fi", 'else echo "${BUSY_SESSIONS}"; fi'))
+
+    result = _run(harness)
+
+    assert "RETIRE_RC=0" in result.stdout, result.stdout
+    calls = log.read_text()
+    assert "delete statefulset" not in calls
+    assert f"{BUSY_REVISION},{IDLE_REVISION}" in calls

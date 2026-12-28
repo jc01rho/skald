@@ -1300,7 +1300,7 @@ retire_drained_functional_spec_mcp_revisions() {
     while true; do
         pending="false"
         for revision in "${retire_revisions[@]}"; do
-            if functional_spec_mcp_revision_list_contains "${kept_revisions[*]-}" "$revision"; then
+            if functional_spec_mcp_revision_list_contains "$(IFS=,; echo "${kept_revisions[*]-}")" "$revision"; then
                 continue
             fi
 
@@ -1360,7 +1360,7 @@ retire_drained_functional_spec_mcp_revisions() {
     done
 
     for revision in "${retire_revisions[@]}"; do
-        if functional_spec_mcp_revision_list_contains "${kept_revisions[*]-}" "$revision"; then
+        if functional_spec_mcp_revision_list_contains "$(IFS=,; echo "${kept_revisions[*]-}")" "$revision"; then
             continue
         fi
 
