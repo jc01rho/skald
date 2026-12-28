@@ -43,6 +43,56 @@ def test_item_to_markdown_enriches_information_metadata():
     assert '기능 안내' in metadata['search_text']
 
 
+def test_information_item_keeps_value_rules_and_attributes():
+    collector = DocsCollector(base_url='https://spms.example.com')
+    item = {
+        'id': 829,
+        'Name': '작업 프로파일 이름',
+        'Type': '문자열',
+        'description': '작업 프로파일의 이름입니다.',
+        'date_updated': '2026-12-10T08:12:14.392Z',
+        'range': [
+            {'type': 'words', 'range': '1-50자', 'message': '50자 이하여야 합니다.'},
+            {'type': 'required', 'range': None, 'message': '필수 입력 사항입니다.'},
+            {'range': '역할 수의 제한은 없다.'},
+            {'type': 'etc', 'range': '', 'message': None},
+            {'type': 'unique', 'range': '작업 프로파일 목록에서 유일', 'message': '같은 이름이 이미 존재합니다.'},
+        ],
+        'properties': ['간단 검색', '수정 가능'],
+        'default_value': 0,
+        'default_order': '오름차순',
+        'null_order': None,
+        'issueComments': [{'issueId': 'PROJ-1', 'comment': '변경', 'timestamp': '2026-12-10T00:00:00Z'}],
+    }
+
+    _, content, _ = collector.item_to_markdown(item, 'information')
+
+    body = content.split('\n## 값의 범위\n', 1)[1].split('\n## 변경 이력\n', 1)[0]
+    assert [line for line in body.split('\n') if line] == [
+        '- 1-50자',
+        '  - 오류 메시지: 50자 이하여야 합니다.',
+        '- 필수 입력 사항입니다.',
+        '- 역할 수의 제한은 없다.',
+        '- 중복 불가: 작업 프로파일 목록에서 유일',
+        '  - 오류 메시지: 같은 이름이 이미 존재합니다.',
+        '## 정보 속성',
+        '- 속성: 간단 검색, 수정 가능',
+        '- 기본 값: 0',
+        '- 기본 정렬: 오름차순',
+    ]
+
+
+def test_information_item_without_value_rules_has_no_empty_section():
+    collector = DocsCollector(base_url='https://spms.example.com')
+
+    _, content, _ = collector.item_to_markdown(
+        {'id': 25, 'Name': '프로젝트', 'range': None, 'properties': None}, 'information'
+    )
+
+    assert '## 값의 범위' not in content
+    assert '## 정보 속성' not in content
+
+
 def test_information_item_collects_issue_comments_and_linked_issues():
     collector = DocsCollector(base_url='https://spms.example.com')
     item = {
