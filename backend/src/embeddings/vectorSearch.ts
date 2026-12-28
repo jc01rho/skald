@@ -77,6 +77,60 @@ export const CHUNK_VECTOR_DISTANCE_SQL = `(skald_memochunk.embedding_v2 <=> ?::v
 export const CHUNK_VECTOR_PRESENCE_SQL = 'AND skald_memochunk.embedding_v2 IS NOT NULL'
 
 /**
+ * Find memos by their summary and return each one's chunk closest to the query. A summary states what
+ * a long discussion concluded, which no single chunk may say.
+ */
+export const memoSummaryVectorSearch = async (
+    project: Project,
+    embeddingVector: number[],
+    topK: number,
+    filters?: MemoFilter[]
+): Promise<MemoChunkWithDistance[]> => {
+    const { whereConditions, params } = buildFilterConditions(filters)
+    const vector = JSON.stringify(embeddingVector)
+    // "+ 0" keeps the per-memo lookup off the HNSW index, which would only see global neighbours.
+    const sql = `
+        WITH summary_hits AS (
+            SELECT skald_memosummary.memo_id,
+                skald_memosummary.embedding_v2 <=> ?::vector(${EMBEDDING_V2_DIMENSION}) AS distance
+            FROM skald_memosummary
+            JOIN skald_memo ON skald_memosummary.memo_id = skald_memo.uuid
+            WHERE skald_memosummary.project_id = ?
+            AND skald_memosummary.embedding_v2 IS NOT NULL
+            ${whereConditions.map((condition) => `AND ${condition}`).join(' ')}
+            ORDER BY distance
+            LIMIT ?
+        )
+        SELECT nearest.uuid, nearest.chunk_content, nearest.chunk_index, nearest.memo_id, nearest.project_id,
+            LEAST(summary_hits.distance, nearest.distance) AS distance
+        FROM summary_hits
+        CROSS JOIN LATERAL (
+            SELECT skald_memochunk.uuid, skald_memochunk.chunk_content, skald_memochunk.chunk_index,
+                skald_memochunk.memo_id, skald_memochunk.project_id, ${CHUNK_VECTOR_DISTANCE_SQL} AS distance
+            FROM skald_memochunk
+            WHERE skald_memochunk.memo_id = summary_hits.memo_id ${CHUNK_VECTOR_PRESENCE_SQL}
+            ORDER BY ${CHUNK_VECTOR_DISTANCE_SQL} + 0
+            LIMIT 1
+        ) nearest
+        ORDER BY distance
+    `
+    const rows = await DI.em
+        .getConnection()
+        .execute<any[]>(sql, [vector, project.uuid, ...params, topK, vector, vector])
+    return rows.map((row) => ({
+        chunk: {
+            uuid: row.uuid,
+            chunk_content: row.chunk_content,
+            chunk_index: row.chunk_index,
+            embedding: [],
+            memo_uuid: row.memo_id,
+            project_uuid: row.project_id,
+        },
+        distance: Number(row.distance),
+    }))
+}
+
+/**
  * Search for the most similar memo chunks using cosine distance with optional filtering
  * Now includes enhanced ranking with metadata and temporal factors
  */

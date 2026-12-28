@@ -382,9 +382,11 @@ export async function createNewMemo(memoData: MemoData, project: Project): Promi
     let memo = await findExistingMemoForCreate(memoData, project)
     if (memo) {
         const previousContentHash = memo.content_hash ?? null
+        const titleChanged = memo.title !== memoData.title
         const nextContentHash = memoData.content ? sha256(memoData.content) : null
         memo = await reuseExistingMemoForCreate(memo, memoData, project)
-        shouldEnqueueProcessing = shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
+        // Chunk embeddings include the title, so a rename alone also needs reprocessing.
+        shouldEnqueueProcessing = titleChanged || shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
     } else {
         try {
             memo = await _createMemoObject(memoData, project)
@@ -398,9 +400,11 @@ export async function createNewMemo(memoData: MemoData, project: Project): Promi
                 throw error
             }
             const previousContentHash = existingMemo.content_hash ?? null
+            const titleChanged = existingMemo.title !== memoData.title
             const nextContentHash = memoData.content ? sha256(memoData.content) : null
             memo = await reuseExistingMemoForCreate(existingMemo, memoData, project)
-            shouldEnqueueProcessing = shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
+            shouldEnqueueProcessing =
+                titleChanged || shouldEnqueueMemoProcessing(previousContentHash, nextContentHash)
         }
     }
 
