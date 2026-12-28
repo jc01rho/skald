@@ -32,12 +32,12 @@ spec:
             # initContainer를 사용하여 데이터베이스와 RabbitMQ가 준비될 때까지 대기
             initContainers:
                 - name: wait-for-postgres
-                  image: postgres:16-alpine
+                  image: ghcr.io/jc01rho/skald/backend:latest
                   command:
                       - sh
                       - -c
                       - |
-                          until pg_isready -h $DB_HOST -p $DB_PORT -U $DB_USER -d $DB_NAME; do
+                          until node -e 'require("net").connect(process.env.DB_PORT, process.env.DB_HOST).setTimeout(3000, () => process.exit(1)).on("connect", () => process.exit(0)).on("error", () => process.exit(1))'; do
                             echo "Waiting for PostgreSQL..."
                             sleep 2
                           done
@@ -63,12 +63,12 @@ spec:
                                 name: skald-config
                                 key: DB_NAME
                 - name: wait-for-rabbitmq
-                  image: busybox:1.35
+                  image: ghcr.io/jc01rho/skald/backend:latest
                   command:
                       - sh
                       - -c
                       - |
-                          until nc -z $RABBITMQ_HOST $RABBITMQ_PORT; do
+                          until node -e 'require("net").connect(process.env.RABBITMQ_PORT, process.env.RABBITMQ_HOST).setTimeout(3000, () => process.exit(1)).on("connect", () => process.exit(0)).on("error", () => process.exit(1))'; do
                             echo "Waiting for RabbitMQ..."
                             sleep 2
                           done
