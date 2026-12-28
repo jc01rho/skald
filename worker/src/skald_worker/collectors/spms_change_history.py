@@ -100,17 +100,24 @@ def normalize_input_information(item: dict[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
+VALUE_RULE_LABELS = {"unique": "중복 불가", "required": "필수"}
+
+
 def render_value_rules(item: dict[str, Any]) -> list[str]:
     """Render the "값의 범위" and "정보 속성" sections of an information definition, each only when it has content."""
     rules: list[str] = []
     for rule in item.get("range") or []:
         value = (rule.get("range") or "").strip()
         message = (rule.get("message") or "").strip()
-        if not value and not message:
+        label = VALUE_RULE_LABELS.get(rule.get("type") or "", "")
+        text = value or ("" if label else message)
+        if label and text and not text.startswith(label):
+            text = f"{label}: {text}"
+        text = text or label
+        if not text:
             continue
-        label = "중복 불가: " if rule.get("type") == "unique" else ""
-        rules.extend(_render_list_item("- ", f"{label}{value or message}"))
-        if value and message:
+        rules.extend(_render_list_item("- ", text))
+        if message and message != text:
             rules.extend(_render_list_item("  - ", f"오류 메시지: {message}"))
     lines = ["\n## 값의 범위\n", *rules] if rules else []
 
