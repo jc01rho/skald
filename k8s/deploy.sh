@@ -1197,7 +1197,7 @@ drain_functional_spec_mcp_revision() {
     )
     for pod in "${pods[@]}"; do
         if ! kubectl exec "$pod" -n "$NAMESPACE" -- bun -e '
-            const response = await fetch("http://127.0.0.1:8080/drain")
+            const response = await fetch("http://127.0.0.1:8080/drain", { headers: { authorization: "Bearer " + process.env.MCP_SESSION_SIGNING_SECRET } })
             if (!response.ok) {
               process.exit(1)
             }
@@ -1221,7 +1221,7 @@ functional_spec_mcp_revision_has_sessions() {
     for pod in "${pods[@]}"; do
         if ! session_count="$(
             kubectl exec "$pod" -n "$NAMESPACE" -- bun -e '
-                const response = await fetch("http://127.0.0.1:8080/drain-status")
+                const response = await fetch("http://127.0.0.1:8080/drain-status", { headers: { authorization: "Bearer " + process.env.MCP_SESSION_SIGNING_SECRET } })
                 if (!response.ok) {
                   process.exit(1)
                 }
@@ -1403,7 +1403,7 @@ deploy_functional_spec_mcp() {
         exit 1
     fi
 
-    local worker_statefulset="functional-spec-mcp-worker-f42297a0"
+    local worker_statefulset="functional-spec-mcp-worker-7f15ca22"
     local worker_update_strategy
     worker_update_strategy="$(kubectl get statefulset/"$worker_statefulset" -n "$NAMESPACE" -o jsonpath='{.spec.updateStrategy.type}')"
     if [ "$worker_update_strategy" = "OnDelete" ]; then
