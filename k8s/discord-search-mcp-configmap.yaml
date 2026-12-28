@@ -8,8 +8,8 @@ metadata:
     app: skald
     component: hermes-gateway
   annotations:
-    skald.io/source: productqualitymanaging/sparrow-discord-rag@af4647c mcp/
-    skald.io/content-sha256: 5c4abcdfe6b4fb02
+    skald.io/source: productqualitymanaging/sparrow-discord-rag@35a100c mcp/
+    skald.io/content-sha256: 7045e8f2bc637a77
 data:
   server.py: |
     """Sparrow 디스코드 대화 검색 · DevCenter 읽기 전용 MCP 서버 (stdio).
@@ -567,7 +567,7 @@ data:
             content, positions = "\n".join(header) + "\n\n", []
             for mid, line in lines:
                 positions.append((mid, len(content)))
-                content += line + "\n"
+                content += f"{line} {url}/{mid}\n"
             out = {"ref": f"discord:thread:{thread_id}", "title": f"[#{parent_name}] {name}", "channel": parent_name,
                     "thread": name, "period": f"{start} ~ {end}", "url": url, "content": content,
                     "live": True, "source": "discord-live", "edited_messages": edited, "positions": positions}
@@ -863,7 +863,8 @@ data:
     async def get_discord_thread(ref: str, max_chars: int = 12000, cursor: str | None = None) -> dict:
         """search_discord 결과의 ref 가 가리키는 부분부터 디스코드 대화를 가져온다.
 
-        대화는 시간순이며 "[YYYY-MM-DD HH:MM] 작성자: 내용" 형식이다. 결론은 뒤쪽에 있거나 중간에
+        실시간 대화는 시간순이며 "[YYYY-MM-DD HH:MM] 작성자: 내용 메시지URL" 형식이다.
+        발언마다 그 줄 끝의 URL을 인용한다. 이미지 URL은 그 이미지에만 쓴다. 결론은 뒤쪽에 있거나 중간에
         바뀔 수 있다. next_cursor(또는 next_ref)가 있으면 뒤에 대화가 더 있다는 뜻이므로, 관련 논의가 끝날
         때까지 같은 ref 에 cursor=next_cursor 를 넣거나 next_ref 로 이어 읽고 답한다. 비밀값은 가려져 있다.
 
