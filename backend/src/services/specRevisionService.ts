@@ -466,8 +466,11 @@ export class SpecRevisionService {
                 createdMemo = true
                 memoToProcess = memo
             } else {
-                if (shouldEnqueueMemoProcessing(memo.content_hash, input.revision.content_hash)) {
-                    // Search chunks are derived from the content; 'received' also lets the stuck-memo
+                if (
+                    memo.title !== input.memo.title ||
+                    shouldEnqueueMemoProcessing(memo.content_hash, input.revision.content_hash)
+                ) {
+                    // Search chunks are derived from the title and content; 'received' also lets the stuck-memo
                     // sweeper re-publish the memo if the post-commit enqueue below fails.
                     memo.processing_status = 'received'
                     memoToProcess = memo

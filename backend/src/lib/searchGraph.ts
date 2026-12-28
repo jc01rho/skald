@@ -1,7 +1,7 @@
 import { Project } from '@/entities/Project'
 import { MemoFilter } from '@/lib/filterUtils'
 import { EmbeddingService } from '@/services/embeddingService'
-import { memoChunkVectorSearch, MemoChunkWithDistance } from '@/embeddings/vectorSearch'
+import { memoChunkVectorSearch, MemoChunkWithDistance, memoSummaryVectorSearch } from '@/embeddings/vectorSearch'
 import { getTitleAndSummaryAndContentForMemoList } from '@/queries/memo'
 import { StateGraph, END } from '@langchain/langgraph'
 import { Annotation } from '@langchain/langgraph'
@@ -49,6 +49,9 @@ const SearchGraphState = Annotation.Root({
  * fill all ten slots with near-identical chunks.
  */
 const MAX_CHUNKS_PER_MEMO = 3
+
+/** Memos each query may add to the rerank candidates through their summary. */
+const SUMMARY_SEARCH_TOP_K = 10
 
 function uniqueQueries(queries: string[]): string[] {
     const seen = new Set<string>()
@@ -148,10 +151,16 @@ async function vectorSearchNode(state: typeof SearchGraphState.State) {
     const allResults = await mapWithConcurrency(
         searchQueries.map((searchQuery, index) => ({ searchQuery, embedding: embeddings[index] })),
         4,
-        async ({ embedding }) => memoChunkVectorSearch(project, embedding, limit, 0.75, filters)
+        async ({ embedding }) => {
+            const [chunks, summaries] = await Promise.all([
+                memoChunkVectorSearch(project, embedding, limit, 0.75, filters),
+                memoSummaryVectorSearch(project, embedding, SUMMARY_SEARCH_TOP_K, filters),
+            ])
+            return [...chunks, ...summaries]
+        }
     )
 
-    // Merge the original-query and rewritten-query arms, keeping the best distance per chunk.
+    // Merge the chunk and summary hits of the original and rewritten query, keeping the best distance per chunk.
     const bestByKey = new Map<string, MemoChunkWithDistance>()
     for (const results of allResults) {
         for (const result of results) {

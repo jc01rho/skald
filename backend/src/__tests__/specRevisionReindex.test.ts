@@ -127,6 +127,7 @@ function harness(options: { memo?: Record<string, unknown>; replay?: Record<stri
 const processedMemo = (contentHash: string) => ({
     uuid: 'memo-1',
     content_hash: contentHash,
+    title: '이슈 목록 조회',
     processing_status: 'processed',
 })
 
@@ -160,6 +161,16 @@ describe('SpecRevisionService.stageAndPublish search re-indexing', () => {
 
         expect(events).toEqual(['commit'])
         expect(memo.processing_status).toBe('processed')
+    })
+
+    it('re-indexes when only the title changed, because chunk embeddings include it', async () => {
+        const memo = { ...processedMemo(sha256(CONTENT)), title: '예전 제목' }
+        const { events, publish } = harness({ memo })
+
+        await publish()
+
+        expect(events).toEqual(['commit', 'enqueue'])
+        expect(memo.processing_status).toBe('received')
     })
 
     it('does not queue an idempotent replay', async () => {

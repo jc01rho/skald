@@ -87,6 +87,15 @@ export function parseFilter(filterDict: Record<string, any>): ParseFilterResult 
 
     return { filter: memoFilter, error: null }
 } /**
+ * The driver expands an array bound to one placeholder into a comma list, so "ANY(?::text[])" became
+ * the syntax error "ANY('jira', 'devcenter'::text[])". Bind one placeholder per element instead.
+ */
+const textArraySql = (values: string[]): string => `ARRAY[${values.map(() => '?').join(', ')}]::text[]`
+
+// SPMS function specs keep the product as metadata.product.product_id; other sources use product_id.
+const PRODUCT_ID_SQL = `COALESCE(NULLIF(skald_memo.metadata->>'product_id', ''), skald_memo.metadata->'product'->>'product_id')`
+
+/**
  * Build WHERE clause conditions for filters
  */
 export function buildFilterConditions(filters?: MemoFilter[]): { whereConditions: string[]; params: any[] } {
@@ -110,19 +119,21 @@ export function buildFilterConditions(filters?: MemoFilter[]): { whereConditions
                     ? `NOT EXISTS (
                     SELECT 1 FROM skald_memotag
                     WHERE skald_memotag.memo_id = skald_memo.uuid
-                    AND skald_memotag.tag = ANY(?::text[])
+                    AND skald_memotag.tag = ANY(${textArraySql(normalizedTags)})
                 )`
                     : `EXISTS (
                     SELECT 1 FROM skald_memotag
                     WHERE skald_memotag.memo_id = skald_memo.uuid
-                    AND skald_memotag.tag = ANY(?::text[])
+                    AND skald_memotag.tag = ANY(${textArraySql(normalizedTags)})
                 )`
             whereConditions.push(tagSubquery)
-            params.push(normalizedTags)
+            params.push(...normalizedTags)
             continue
         }
         let fieldPath = `skald_memo.${filter.field}`
-        if (filter.filter_type === 'custom_metadata') {
+        if (filter.filter_type === 'custom_metadata' && filter.field === 'product_id') {
+            fieldPath = PRODUCT_ID_SQL
+        } else if (filter.filter_type === 'custom_metadata') {
             fieldPath = `skald_memo.metadata->>?`
             params.push(filter.field)
         }
@@ -139,11 +150,11 @@ export function buildFilterConditions(filters?: MemoFilter[]): { whereConditions
         if (filter.operator === 'in' || filter.operator === 'not_in') {
             const normalizedValues = filter.value.map((v: any) => String(v))
             if (filter.operator === 'in') {
-                whereConditions.push(`${fieldPath} = ANY(?::text[])`)
+                whereConditions.push(`${fieldPath} = ANY(${textArraySql(normalizedValues)})`)
             } else {
-                whereConditions.push(`${fieldPath} != ALL(?::text[])`)
+                whereConditions.push(`${fieldPath} != ALL(${textArraySql(normalizedValues)})`)
             }
-            params.push(normalizedValues)
+            params.push(...normalizedValues)
             continue
         }
         whereConditions.push(filterByOperator[filter.operator].getWhereClause(fieldPath))

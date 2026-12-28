@@ -252,6 +252,20 @@ const createPlaintextMemo = async (req: Request, res: Response) => {
     return res.status(201).json({ memo_uuid: memo.uuid })
 }
 
+/** The spec's state in its source system: quarantined means it is missing from the latest snapshot. */
+async function latestSpecLifecycle(
+    projectUuid: string,
+    memoUuid: string
+): Promise<{ disposition: string; observed_at: Date } | undefined> {
+    const [event] = await DI.em.getConnection().execute<{ disposition: string; observed_at: Date }[]>(
+        `SELECT disposition, observed_at FROM skald_spec_lifecycle_event
+         WHERE project_id = ? AND memo_id = ?
+         ORDER BY observed_at DESC, created_at DESC LIMIT 1`,
+        [projectUuid, memoUuid]
+    )
+    return event
+}
+
 export const getMemo = async (req: Request, res: Response) => {
     const project = req.context?.requestUser?.project as Project
     const { id } = req.params
@@ -304,6 +318,8 @@ export const getMemo = async (req: Request, res: Response) => {
 
     const processingStatus = memo.processing_status === 'received' ? 'processing' : memo.processing_status
 
+    const lifecycle = await latestSpecLifecycle(project.uuid, memo.uuid)
+
     const detailedMemo = {
         uuid: memo.uuid,
         created_at: memo.created_at,
@@ -325,6 +341,7 @@ export const getMemo = async (req: Request, res: Response) => {
             chunk_content: chunk.chunk_content,
             chunk_index: chunk.chunk_index,
         })),
+        ...(lifecycle ? { spec_lifecycle: lifecycle } : {}),
         ...(specProjection
             ? {
                   spec_annotations: buildMemoAnnotations(
@@ -371,7 +388,7 @@ export const updateMemo = async (req: Request, res: Response) => {
 
     const em = DI.em.fork()
 
-    let contentUpdated = false
+    let needsProcessing = false
 
     try {
         await em.begin()
@@ -386,7 +403,7 @@ export const updateMemo = async (req: Request, res: Response) => {
                     continue
                 }
 
-                contentUpdated = true
+                needsProcessing = true
                 memoUpdated = true
 
                 const memoContent = await DI.memoContents.findOne({ memo })
@@ -418,6 +435,12 @@ export const updateMemo = async (req: Request, res: Response) => {
                     continue
                 }
 
+                // Chunk embeddings include the title. Documents are left out: reprocessing re-parses the file.
+                if (field === 'title' && memo.type !== 'document' && memo.title !== validatedData.data.title) {
+                    needsProcessing = true
+                    memo.processing_status = 'received'
+                }
+
                 memo[field] = validatedData.data[field]
                 memoUpdated = true
             }
@@ -445,7 +468,7 @@ export const updateMemo = async (req: Request, res: Response) => {
 
     // publish only after a successful commit so the worker never reads pre-commit
     // content (and no job is published for a transaction that was rolled back)
-    if (contentUpdated) {
+    if (needsProcessing) {
         try {
             await sendMemoForAsyncProcessing(memo)
         } catch (error) {
