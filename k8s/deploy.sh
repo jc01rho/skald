@@ -1188,13 +1188,12 @@ merge_functional_spec_mcp_revisions() {
 drain_functional_spec_mcp_revision() {
     local revision=$1
     local pod
+    local pod_names
     local -a pods
-
-    mapfile -t pods < <(
-        kubectl get pods -n "$NAMESPACE" \
-            -l "app=skald,component=functional-spec-mcp-worker,revision=$revision" \
-            -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
-    )
+    pod_names="$(kubectl get pods -n "$NAMESPACE" \
+        -l "app=skald,component=functional-spec-mcp-worker,revision=$revision" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')" || return 2
+    mapfile -t pods < <(printf '%s' "$pod_names")
     for pod in "${pods[@]}"; do
         if ! kubectl exec "$pod" -n "$NAMESPACE" -- bun -e '
             const response = await fetch("http://127.0.0.1:8080/drain", { headers: { authorization: "Bearer " + process.env.MCP_SESSION_SIGNING_SECRET } })
@@ -1211,13 +1210,12 @@ drain_functional_spec_mcp_revision() {
 functional_spec_mcp_revision_has_sessions() {
     local revision=$1
     local pod session_count
+    local pod_names
     local -a pods
-
-    mapfile -t pods < <(
-        kubectl get pods -n "$NAMESPACE" \
-            -l "app=skald,component=functional-spec-mcp-worker,revision=$revision" \
-            -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
-    )
+    pod_names="$(kubectl get pods -n "$NAMESPACE" \
+        -l "app=skald,component=functional-spec-mcp-worker,revision=$revision" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')" || return 2
+    mapfile -t pods < <(printf '%s' "$pod_names")
     for pod in "${pods[@]}"; do
         if ! session_count="$(
             kubectl exec "$pod" -n "$NAMESPACE" -- bun -e '
@@ -1229,13 +1227,13 @@ functional_spec_mcp_revision_has_sessions() {
                 console.log(sessions)
             '
         )"; then
-            log_error "Functional spec MCP worker drain status failed: $pod"
-            return 1
+            log_error "Functional spec MCP worker drain status failed: $pod" >&2
+            return 2
         fi
 
         if [[ ! "$session_count" =~ ^[0-9]+$ ]]; then
-            log_error "Functional spec MCP worker returned invalid session count: $pod"
-            return 1
+            log_error "Functional spec MCP worker returned invalid session count: $pod" >&2
+            return 2
         fi
 
         if [ "$session_count" -gt 0 ]; then
@@ -1253,8 +1251,9 @@ functional_spec_mcp_revision_drain_state() {
     local revision=$1
     local state
 
-    functional_spec_mcp_revision_has_sessions "$revision"
-    case $? in
+    local result=0
+    functional_spec_mcp_revision_has_sessions "$revision" || result=$?
+    case $result in
         0) state="busy" ;;
         1) state="idle" ;;
         *) state="error" ;;
@@ -1382,8 +1381,8 @@ deploy_functional_spec_mcp() {
     log_info "Step 7.7: Sparrow 기능 명세 HTTP MCP 배포"
     ensure_functional_spec_mcp_session_secret
     local previous_active_revision previous_draining_revisions
-    previous_active_revision="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_ACTIVE_REVISION}' 2>/dev/null || true)"
-    previous_draining_revisions="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_DRAINING_REVISIONS}' 2>/dev/null || true)"
+    previous_active_revision="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_ACTIVE_REVISION}' --ignore-not-found)" || return 1
+    previous_draining_revisions="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_DRAINING_REVISIONS}' --ignore-not-found)" || return 1
 
     for manifest in \
         functional-spec-mcp-configmap.yaml \
@@ -1427,8 +1426,9 @@ deploy_functional_spec_mcp() {
     fi
 
     local active_revision desired_draining_revisions effective_draining_revisions
-    active_revision="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_ACTIVE_REVISION}')"
-    desired_draining_revisions="$(kubectl get configmap functional-spec-mcp-router-config -n "$NAMESPACE" -o jsonpath='{.data.MCP_ROUTER_DRAINING_REVISIONS}')"
+    local router_config=functional-spec-mcp-router-configmap.yaml
+    active_revision="$(kubectl create --dry-run=client -f "$router_config" -o jsonpath='{.data.MCP_ROUTER_ACTIVE_REVISION}')" || return 1
+    desired_draining_revisions="$(kubectl create --dry-run=client -f "$router_config" -o jsonpath='{.data.MCP_ROUTER_DRAINING_REVISIONS}')" || return 1
     if ! effective_draining_revisions="$(
         merge_functional_spec_mcp_revisions \
             "$desired_draining_revisions" \
@@ -1438,14 +1438,12 @@ deploy_functional_spec_mcp() {
         exit 1
     fi
 
-    if [ "$effective_draining_revisions" != "$desired_draining_revisions" ]; then
-        if ! kubectl patch configmap functional-spec-mcp-router-config -n "$NAMESPACE" \
-            --type=merge \
-            -p "{\"data\":{\"MCP_ROUTER_DRAINING_REVISIONS\":\"$effective_draining_revisions\"}}"; then
-            log_error "Functional spec MCP router draining revisions update failed"
-            exit 1
-        fi
-    fi
+    # Publish both routing fields together, after the new workers are ready. A router
+    # restarted during the rollout must still recognize sessions on the old workers.
+    local router_manifest
+    router_manifest="$(kubectl patch --local -f "$router_config" --type=merge \
+        -p "{\"data\":{\"MCP_ROUTER_DRAINING_REVISIONS\":\"$effective_draining_revisions\"}}" -o yaml)" || return 1
+    kubectl apply -n "$NAMESPACE" -f - <<< "$router_manifest" || return 1
 
     if kubectl apply -f functional-spec-mcp-deployment.yaml -n "$NAMESPACE"; then
         log_success "functional-spec-mcp-deployment.yaml 적용 완료"
