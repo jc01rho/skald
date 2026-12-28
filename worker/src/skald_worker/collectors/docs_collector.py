@@ -29,6 +29,7 @@ from skald_worker.collectors.spms_change_history import (
     render_input_information,
     render_issue_comments,
     render_linked_issues,
+    render_value_rules,
     render_version_comments,
 )
 from skald_worker.config import settings
@@ -723,6 +724,8 @@ class DocsCollector:
                 if relation.properties:
                     sections.append(f"  - 속성: {', '.join(relation.properties)}")
             sections.extend(render_input_information(item))
+        elif item_type == "information":
+            sections.extend(render_value_rules(item))
 
         if item_type in ("function", "functions", "information"):
             sections.extend(render_version_comments(item))

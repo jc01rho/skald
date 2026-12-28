@@ -1,4 +1,4 @@
-"""Normalize and render the per-version change history carried by SPMS details."""
+"""Normalize and render the change history and structured fields carried by SPMS details."""
 
 import re
 from typing import Any
@@ -98,6 +98,44 @@ def normalize_input_information(item: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return entries
+
+
+VALUE_RULE_LABELS = {"unique": "중복 불가", "required": "필수"}
+
+
+def render_value_rules(item: dict[str, Any]) -> list[str]:
+    """Render the "값의 범위" and "정보 속성" sections of an information definition, each only when it has content."""
+    rules: list[str] = []
+    for rule in item.get("range") or []:
+        value = (rule.get("range") or "").strip()
+        message = (rule.get("message") or "").strip()
+        label = VALUE_RULE_LABELS.get(rule.get("type") or "", "")
+        text = value or ("" if label else message)
+        if label and text and not text.startswith(label):
+            text = f"{label}: {text}"
+        text = text or label
+        if not text:
+            continue
+        rules.extend(_render_list_item("- ", text))
+        if message and message != text:
+            rules.extend(_render_list_item("  - ", f"오류 메시지: {message}"))
+    lines = ["\n## 값의 범위\n", *rules] if rules else []
+
+    attributes = [
+        ("속성", ", ".join(item.get("properties") or [])),
+        ("기본 값", item.get("default_value")),
+        ("기본 정렬", item.get("default_order")),
+        ("NULL 정렬", item.get("null_order")),
+    ]
+    rendered = [
+        line
+        for name, value in attributes
+        if value not in (None, "")
+        for line in _render_list_item("- ", f"{name}: {value}")
+    ]
+    if rendered:
+        lines.extend(["\n## 정보 속성\n", *rendered])
+    return lines
 
 
 def render_version_comments(item: dict[str, Any]) -> list[str]:

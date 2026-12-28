@@ -8,15 +8,15 @@ metadata:
     app: skald
     component: hermes-gateway
   annotations:
-    skald.io/source: productqualitymanaging/sparrow-discord-rag@2e360bc mcp/
-    skald.io/content-sha256: eab2091407211a6f
+    skald.io/source: productqualitymanaging/sparrow-discord-rag@af4647c mcp/
+    skald.io/content-sha256: 5c4abcdfe6b4fb02
 data:
   server.py: |
     """Sparrow 디스코드 대화 검색 · DevCenter 읽기 전용 MCP 서버 (stdio).
 
     도구
       search_discord(query, channel?, limit?)   대화 검색 + 질문 속 이슈 번호가 있는 활성 스레드 직접 조회
-      get_discord_thread(ref, max_chars?)       검색 결과의 ref로 최신 디스코드 원문 직접 조회(실패 시 Skald 사본)
+      get_discord_thread(ref, max_chars?, cursor?)  검색 결과의 ref가 가리키는 부분부터 최신 원문 직접 조회(실패 시 Skald 사본)
       get_devcenter_story(story_id)             DevCenter 스토리 상세 + 스토리 일반 댓글
       get_devcenter_task(task_id)               DevCenter 태스크 상세 + 보고서 + 태스크 댓글
       get_devcenter_post(post_id, ...)           DevCenter 게시판 글 상세 + 게시글 댓글
@@ -46,6 +46,7 @@ data:
     import os
     import re
     import sys
+    import threading
     import time
     from datetime import datetime, timedelta, timezone
     from functools import lru_cache
@@ -163,6 +164,27 @@ data:
         return text if len(text) <= n else text[:n] + " …"
 
 
+    # SPMS 화면은 속성 6개를 항상 모두 그리고 켜진 것만 진하게 표시한다. 이미지에서 옮긴 글에는 진하기가 남지 않으므로
+    # 6개가 모두 나열된 글은 어떤 속성이 켜졌는지 알려 주지 못한다.
+    _TAG_GAP = r"[^가-힣A-Za-z0-9]{1,8}"
+    _ALL_TAGS = re.compile(_TAG_GAP.join(["고유값", "수정 가능", "일괄 수정 가능", "간단 검색", "필터 가능", "Nullable"]))
+    _TAGS_UNKNOWN = "[속성 켜짐 여부 알 수 없음: 화면에는 꺼진 속성도 함께 보임. 현재 명세의 속성으로 확인]"
+
+
+    def _hide_unreadable_tags(text: str) -> str:
+        return _ALL_TAGS.sub(_TAGS_UNKNOWN, text or "")
+
+
+    def _window(content: str, start: int, max_chars: int) -> tuple[int, int]:
+        """content 에서 돌려줄 구간 (시작, 끝). 메시지 중간에서 끊기지 않게 줄 끝에서 자른다."""
+        start = max(0, min(start, len(content)))
+        end = start + max_chars
+        if end >= len(content):
+            return start, len(content)
+        cut = content.rfind("\n", start, end) + 1
+        return start, cut if cut > start else end
+
+
     # ---------------------------------------------------------------- Skald 백엔드
     class SkaldBackend:
         def __init__(self) -> None:
@@ -274,19 +296,53 @@ data:
                     "thread": md.get("thread"),
                     "period": _period(md.get("start"), md.get("end")),
                     "url": md.get("source_url"),
-                    "excerpt": _clip(_strip_internal(x.get("chunk_content", "")), EXCERPT_CHARS),
+                    "excerpt": _clip(_hide_unreadable_tags(_strip_internal(x.get("chunk_content", ""))), EXCERPT_CHARS),
                     "summary": _clip(x.get("memo_summary") or "", 300) or None,
                 })
             return out
 
-        def images(self, ref: str) -> list[dict]:
-            """ref 메모의 이미지 글. 스레드가 나뉘거나 합쳐져 ref 가 바뀌었으면 첫 메모를 본다. 실패하면 빈 목록."""
-            for r in dict.fromkeys([ref, re.sub(r":\d+$", "", ref) if ref.count(":") == 3 else ref + ":1"]):
+        def _part(self, ref: str) -> dict | None:
+            """메모 metadata. 그런 메모가 없으면 None, 조회 오류는 그대로 올린다."""
+            try:
+                return self._memo(ref, "reference_id").get("metadata") or {}
+            except Exception as e:
+                if getattr(getattr(e, "response", None), "status_code", None) == 404:
+                    return None
+                raise
+
+        def part_start(self, ref: str) -> int | None:
+            """나뉜 메모(ref 끝이 :N)가 시작하는 시각의 메시지 ID. 알 수 없으면 None(호출한 쪽이 그 사실을 알린다)."""
+            try:
+                start = (self._part(ref) or {}).get("start")
+                ms = round(datetime.fromisoformat(start).timestamp() * 1000)
+            except Exception:
+                return None
+            return (ms - DISCORD_EPOCH_MS) << 22
+
+        def images(self, thread_id: str, first: int, last: int) -> list[dict]:
+            """메시지 ID 가 first~last 인 이미지 글. 한 스레드가 여러 메모로 나뉘어 있으면 모두 본다."""
+            base = f"discord:thread:{thread_id}"
+            failed: list[str] = []
+
+            def load(ref: str) -> dict | None:
                 try:
-                    return _image_texts(self._memo(r, "reference_id").get("metadata") or {}, None)
+                    return self._part(ref)
                 except Exception:
-                    continue
-            return []
+                    failed.append(ref)
+                    return None
+
+            md = load(base) or load(f"{base}:1") or {}
+            rest = [f"{base}:{i}" for i in range(2, int(md.get("parts") or 1) + 1)]
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(8) as ex:
+                parts = [md, *ex.map(load, rest)]
+            texts = {aid: x for p in parts if p for aid, x in (p.get("image_texts") or {}).items()
+                     if first <= int(x.get("msg") or 0) <= last}
+            out = _image_texts({**md, "image_texts": texts}, None)
+            if failed:
+                out.append({"note": "일부 이미지 글을 불러오지 못했습니다. 원본 대화에서 확인하세요."})
+            return out
 
         def get(self, ref: str) -> dict | None:
             id_type = "reference_id" if ref.startswith("discord:") else "memo_uuid"
@@ -295,8 +351,12 @@ data:
             except Exception:
                 return None
             md = m.get("metadata") or {}
+            part, thread = int(md.get("part") or 1), md.get("thread_id")
+            more = thread and part < int(md.get("parts") or 1)
             return {"ref": ref, "title": m.get("title"), "url": md.get("source_url"),
-                    "period": _period(md.get("start"), md.get("end")), "content": _strip_internal(m.get("content", ""))}
+                    "period": _period(md.get("start"), md.get("end")),
+                    "next_ref": f"discord:thread:{thread}:{part + 1}" if more else None,
+                    "content": _hide_unreadable_tags(_strip_internal(m.get("content", "")))}
 
 
     IMAGE_TEXT_LIMIT = 12000  # 대화 하나에서 함께 돌려주는 이미지 글의 최대 글자 수
@@ -307,7 +367,7 @@ data:
         out, used = [], 0
         items = (md.get("image_texts") or {}).values()
         for x in sorted(items, key=lambda v: int(v.get("msg") or 0)):
-            text, msg = x.get("text") or "", str(x.get("msg") or "")
+            text, msg = _hide_unreadable_tags(x.get("text") or ""), str(x.get("msg") or "")
             if not text or not msg:
                 continue
             if used + len(text) > IMAGE_TEXT_LIMIT:
@@ -364,6 +424,8 @@ data:
             self.guild = (os.getenv("DISCORD_GUILD_ID") or "").strip() or None
             self._channels: dict[str, dict] = {}
             self._active: tuple[float, list[dict]] | None = None
+            self._threads: dict[str, tuple[float, dict]] = {}  # 긴 스레드를 이어 읽을 때 매번 처음부터 받지 않게 짧게 보관
+            self._threads_lock = threading.Lock()
             self._decisions: dict[str, str] | None = None
             self._redact_mod: Any = None
 
@@ -443,7 +505,8 @@ data:
                 self._decisions = decisions
             return self._decisions
 
-        def _clean_messages(self, messages: list[dict], channel_id: str) -> tuple[list[str], int]:
+        def _clean_messages(self, messages: list[dict], channel_id: str) -> tuple[list[tuple[int, str]], int]:
+            """([(메시지 ID, 보여줄 한 줄)], 수정된 메시지 수)."""
             raw_texts = [m.get("content") or "" for m in messages]
             try:
                 redact = self._lazy_redactor()
@@ -451,7 +514,7 @@ data:
                 decisions = self._decisions_map()
             except Exception:
                 redact, known, decisions = None, set(), {}
-            lines: list[str] = []
+            lines: list[tuple[int, str]] = []
             edited = sum(1 for m in messages if m.get("edited_timestamp"))
             for m in messages:
                 author = m.get("author") or {}
@@ -480,10 +543,14 @@ data:
                 if len(text) > 2000:
                     text = text[:2000] + " …(생략)"
                 name = author.get("global_name") or author.get("username") or str(author.get("id") or "?")
-                lines.append(f"[{_kst_text(m.get('timestamp'))}] {name}: {text}")
+                lines.append((int(m["id"]), f"[{_kst_text(m.get('timestamp'))}] {name}: {text}"))
             return lines, edited
 
         def get_thread(self, thread_id: str) -> dict | None:
+            """스레드 전체. positions = [(메시지 ID, content 안의 시작 위치)]."""
+            cached = self._threads.get(thread_id)
+            if cached and time.monotonic() - cached[0] < 60:
+                return dict(cached[1])
             ch = self.channel(thread_id)
             if not ch.get("parent_id"):
                 return None
@@ -497,10 +564,17 @@ data:
             parent_name = parent.get("name") or "?"
             url = f"https://discord.com/channels/{guild_id}/{thread_id}"
             header = [f"채널: #{parent_name}", f"스레드: {name}", f"기간: {start} ~ {end}", f"원문: {url}"]
-            content = "\n".join(header) + "\n\n" + "\n".join(lines) + "\n"
-            return {"ref": f"discord:thread:{thread_id}", "title": f"[#{parent_name}] {name}", "channel": parent_name,
+            content, positions = "\n".join(header) + "\n\n", []
+            for mid, line in lines:
+                positions.append((mid, len(content)))
+                content += line + "\n"
+            out = {"ref": f"discord:thread:{thread_id}", "title": f"[#{parent_name}] {name}", "channel": parent_name,
                     "thread": name, "period": f"{start} ~ {end}", "url": url, "content": content,
-                    "live": True, "source": "discord-live", "edited_messages": edited}
+                    "live": True, "source": "discord-live", "edited_messages": edited, "positions": positions}
+            with self._threads_lock:
+                now = time.monotonic()
+                self._threads = {k: v for k, v in self._threads.items() if now - v[0] < 60} | {thread_id: (now, out)}
+            return dict(out)
 
         def search_active_threads(self, query: str, limit: int) -> list[dict]:
             keys = list(dict.fromkeys(_ISSUE.findall(query)))[:2]
@@ -528,7 +602,7 @@ data:
                         "ref": f"discord:thread:{tid}", "title": f"[#{parent_name}] {name}", "channel": parent_name,
                         "thread": name, "period": f"{start} ~ {end}",
                         "url": f"https://discord.com/channels/{t.get('guild_id') or self.guild_id()}/{tid}",
-                        "excerpt": _clip("\n".join(lines), EXCERPT_CHARS), "summary": None, "live": True,
+                        "excerpt": _clip("\n".join(line for _id, line in lines), EXCERPT_CHARS), "summary": None, "live": True,
                         "source": "discord-live",
                     })
                 except Exception:
@@ -786,19 +860,21 @@ data:
 
 
     @mcp.tool()
-    async def get_discord_thread(ref: str, max_chars: int = 12000) -> dict:
-        """search_discord 결과의 ref 로 디스코드 대화 전문을 가져온다.
+    async def get_discord_thread(ref: str, max_chars: int = 12000, cursor: str | None = None) -> dict:
+        """search_discord 결과의 ref 가 가리키는 부분부터 디스코드 대화를 가져온다.
 
         대화는 시간순이며 "[YYYY-MM-DD HH:MM] 작성자: 내용" 형식이다. 결론은 뒤쪽에 있거나 중간에
-        바뀔 수 있으니 끝까지 읽고 답한다. 비밀값은 가려져 있다.
+        바뀔 수 있다. next_cursor(또는 next_ref)가 있으면 뒤에 대화가 더 있다는 뜻이므로, 관련 논의가 끝날
+        때까지 같은 ref 에 cursor=next_cursor 를 넣거나 next_ref 로 이어 읽고 답한다. 비밀값은 가려져 있다.
 
         Args:
-            ref: search_discord 가 돌려준 ref (예: "discord:thread:1463783056434401352")
+            ref: search_discord 가 돌려준 ref 그대로 (예: "discord:thread:1463783056434401352:3")
             max_chars: 최대 글자 수 (기본 12000)
+            cursor: 비우면 ref 가 가리키는 부분부터, "start" 면 스레드 처음부터, 이어 읽을 때는 앞 결과의 next_cursor 그대로
         """
         ref_clean = ref.strip()
         m = None
-        match = re.match(r"^discord:thread:(\d+)(?::\d+)?$", ref_clean)
+        match = re.match(r"^discord:thread:(\d+)(:\d+)?$", ref_clean)
         live = live_discord()
         if live is not None and match:
             try:
@@ -812,15 +888,47 @@ data:
                 return {"error": f"조회 실패: {type(e).__name__}"}
         if not m:
             return {"error": f"ref를 찾을 수 없습니다: {ref}"}
-        m["truncated"] = len(m["content"]) > max_chars
-        m["content"] = m["content"][: max(1000, int(max_chars))]
-        # 디스코드에서 직접 읽은 원문에는 이미지 내용이 없으므로, Skald 메모에 저장된 이미지 글을 함께 돌려준다
-        if m.get("live") and hasattr(backend(), "images"):
-            images = await anyio.to_thread.run_sync(lambda: backend().images(ref_clean))
+        positions = m.pop("positions", [])
+        has_parts = bool(positions) and hasattr(backend(), "images")  # 로컬 시험용 백엔드에는 없다
+        # 위치는 직접 읽은 스레드 전체와 Skald 사본(나뉜 메모 하나)에서 서로 다르다. 이어 읽는 사이 출처가 바뀌면 쓰지 않는다.
+        origin = "live" if m.get("live") else "copy"
+        offset = 0
+        if cursor and cursor != "start":
+            kind, _, number = cursor.partition(":")
+            if kind != origin or not number.isdigit():
+                return {"error": "이어 읽을 위치를 찾지 못했습니다. 뒤에 읽지 못한 대화가 남아 있습니다. 같은 ref 를 cursor 없이 다시 읽으세요."}
+            offset = int(number)
+        elif not cursor and has_parts and match.group(2):
+            first = await anyio.to_thread.run_sync(lambda: backend().part_start(ref_clean))
+            found = next((pos for mid, pos in positions if first is not None and mid >= first), None)
+            offset = found or 0
+            if found is None:
+                m["position_notice"] = ("ref 가 가리키는 부분을 찾지 못해 스레드 처음부터 보여 줍니다. 검색된 내용이 나올 때까지 "
+                                        "cursor=next_cursor 로 이어 읽으세요.")
+        start, end = _window(m["content"], offset, max(1000, int(max_chars)))
+        next_ref = m.pop("next_ref", None)
+        if end < len(m["content"]):
+            m["next_cursor"] = f"{origin}:{end}"
+        elif next_ref:
+            m["next_ref"] = next_ref
+        m["truncated"] = "next_cursor" in m or "next_ref" in m
+        if m["truncated"]:
+            m["more_notice"] = ("뒤에 대화가 더 있습니다. 관련 논의가 끝나지 않았으면 같은 ref 에 cursor=next_cursor 를 넣거나 "
+                                "next_ref 로 이어 읽은 뒤 결론을 말하세요.")
+        if start > 0:
+            m["earlier_notice"] = '스레드 중간부터 보여 줍니다. 앞부분이 필요하면 cursor="start" 로 읽으세요.'
+        m["content"] = m["content"][start:end]
+        # 디스코드에서 직접 읽은 원문에는 이미지 내용이 없으므로, 보여 주는 구간에 올라온 이미지의 글을 함께 돌려준다
+        shown = [mid for mid, pos in positions if start <= pos < end]
+        if shown and has_parts:
+            first_id = shown[0] if start > 0 else 0
+            last_id = next((mid - 1 for mid, pos in positions if pos >= end), sys.maxsize)
+            images = await anyio.to_thread.run_sync(lambda: backend().images(match.group(1), first_id, last_id))
             if images:
                 m["image_texts"] = images
                 m["image_notice"] = ("대화에 올라온 이미지를 AI가 글로 옮긴 것입니다. 글자가 틀릴 수 있으니 버전·오류 코드·수치를 "
-                                     "인용할 때는 해당 이미지의 url 을 함께 제시하세요.")
+                                     "인용할 때는 해당 이미지의 url 을 함께 제시하세요. 명세 화면 캡처는 올라온 날의 내용이며 "
+                                     "뒤 대화에서 수정됐을 수 있으므로 현재 명세의 근거로 쓰지 마세요.")
         m["notice"] = LIVE_DISCORD_NOTICE if m.get("live") else NOTICE
         return m
 
