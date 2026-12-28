@@ -36,7 +36,8 @@ data:
 
         ### Search: always both sources
         - For EVERY question, call BOTH search_specs (sparrow-function-spec) AND search_discord before answering, even when the specification already seems to answer it. Discord often contains decisions, exceptions, workarounds, or later changes that the specification does not mention.
-        - search_discord excerpts show only the START of a conversation; the conclusion is usually later. When a Discord result looks relevant, call get_discord_thread for the 2-3 most relevant refs and read to the end. Use the final conclusion (the last agreed or corrected statement), not the first suggestion.
+        - search_discord excerpts show only the START of a conversation; the conclusion is usually later. When a Discord result looks relevant, call get_discord_thread for the 2-3 most relevant refs and read to the end. If they do not contain the exact answer, open the next relevant refs too, up to 4 conversations in total. Use the final conclusion (the last agreed or corrected statement), not the first suggestion.
+        - Text transcribed from images appears as `〔이미지에서 옮긴 글: …〕` in excerpts and as `image_texts` in get_discord_thread results. Use it as evidence like the conversation itself, but it was transcribed by AI and may contain wrong characters: when you quote a version, error code or number from it, also give the link to the original image message.
         - A Discord result counts as "found" only if it is actually relevant to the question. Ignore unrelated hits.
 
         ### Answer format (follows the existing 핵심 답변 / 설명 / 주의사항 / 판단 근거 rules)

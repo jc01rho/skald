@@ -8,8 +8,8 @@ metadata:
     app: skald
     component: hermes-gateway
   annotations:
-    skald.io/source: productqualitymanaging/sparrow-discord-rag@1f80ded mcp/
-    skald.io/content-sha256: 55265796f2fee720
+    skald.io/source: productqualitymanaging/sparrow-discord-rag@2e360bc mcp/
+    skald.io/content-sha256: eab2091407211a6f
 data:
   server.py: |
     """Sparrow 디스코드 대화 검색 · DevCenter 읽기 전용 MCP 서버 (stdio).
@@ -279,6 +279,15 @@ data:
                 })
             return out
 
+        def images(self, ref: str) -> list[dict]:
+            """ref 메모의 이미지 글. 스레드가 나뉘거나 합쳐져 ref 가 바뀌었으면 첫 메모를 본다. 실패하면 빈 목록."""
+            for r in dict.fromkeys([ref, re.sub(r":\d+$", "", ref) if ref.count(":") == 3 else ref + ":1"]):
+                try:
+                    return _image_texts(self._memo(r, "reference_id").get("metadata") or {}, None)
+                except Exception:
+                    continue
+            return []
+
         def get(self, ref: str) -> dict | None:
             id_type = "reference_id" if ref.startswith("discord:") else "memo_uuid"
             try:
@@ -288,6 +297,29 @@ data:
             md = m.get("metadata") or {}
             return {"ref": ref, "title": m.get("title"), "url": md.get("source_url"),
                     "period": _period(md.get("start"), md.get("end")), "content": _strip_internal(m.get("content", ""))}
+
+
+    IMAGE_TEXT_LIMIT = 12000  # 대화 하나에서 함께 돌려주는 이미지 글의 최대 글자 수
+
+
+    def _image_texts(md: dict, base_url: str | None) -> list[dict]:
+        """메모에 저장된 '이미지에서 옮긴 글'. 디스코드 원문을 직접 읽으면 이미지는 파일명만 보이므로 따로 돌려준다."""
+        out, used = [], 0
+        items = (md.get("image_texts") or {}).values()
+        for x in sorted(items, key=lambda v: int(v.get("msg") or 0)):
+            text, msg = x.get("text") or "", str(x.get("msg") or "")
+            if not text or not msg:
+                continue
+            if used + len(text) > IMAGE_TEXT_LIMIT:
+                out.append({"note": "이미지 글이 더 있지만 길어서 생략했습니다. 원본 대화에서 확인하세요."})
+                break
+            used += len(text)
+            at = datetime.fromtimestamp(((int(msg) >> 22) + DISCORD_EPOCH_MS) / 1000, tz=KST)
+            box = md.get("thread_id") or md.get("channel_id")
+            guild = re.search(r"/channels/(\d+)/", base_url or md.get("source_url") or "")
+            url = f"https://discord.com/channels/{guild.group(1)}/{box}/{msg}" if guild and box else None
+            out.append({"time": at.strftime("%Y-%m-%d %H:%M"), "url": url, "text": text})
+        return out
 
 
     _INTERNAL_LINE = re.compile(r"^요약 재시도: \d+\n?", re.M)
@@ -782,6 +814,13 @@ data:
             return {"error": f"ref를 찾을 수 없습니다: {ref}"}
         m["truncated"] = len(m["content"]) > max_chars
         m["content"] = m["content"][: max(1000, int(max_chars))]
+        # 디스코드에서 직접 읽은 원문에는 이미지 내용이 없으므로, Skald 메모에 저장된 이미지 글을 함께 돌려준다
+        if m.get("live") and hasattr(backend(), "images"):
+            images = await anyio.to_thread.run_sync(lambda: backend().images(ref_clean))
+            if images:
+                m["image_texts"] = images
+                m["image_notice"] = ("대화에 올라온 이미지를 AI가 글로 옮긴 것입니다. 글자가 틀릴 수 있으니 버전·오류 코드·수치를 "
+                                     "인용할 때는 해당 이미지의 url 을 함께 제시하세요.")
         m["notice"] = LIVE_DISCORD_NOTICE if m.get("live") else NOTICE
         return m
 
