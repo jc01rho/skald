@@ -127,6 +127,12 @@ spec:
                                 name: hermes-gateway-secrets
                                 key: DEVCENTER_ACCESS_KEY
                                 optional: true
+                      - name: VISION_LLM_API_KEY
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: VISION_LLM_API_KEY
+                                optional: true
                   resources:
                       requests:
                           cpu: '250m'
