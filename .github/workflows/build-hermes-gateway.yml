@@ -141,6 +141,6 @@ jobs:
                   path: hermes-gateway-receipt.json
                   if-no-files-found: error
                   compression-level: 0
-                  retention-days: 30
+                  retention-days: 7
                   overwrite: false
                   include-hidden-files: false
