@@ -1,0 +1,208 @@
+# 원본: productqualitymanaging/sparrow-discord-rag mcp/sca_server.py (직접 고치지 말 것)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sca-spec-mcp
+  namespace: skald
+  labels:
+    app: skald
+    component: hermes-gateway
+data:
+  sca_server.py: |
+    """SCA 명세 카드 검색 MCP 서버 (stdio, 읽기 전용).
+
+      search_sca_specs(query, version?, limit?)   한 버전의 SCA 명세 카드 검색. 버전을 안 주면 최신 버전
+      get_sca_card(card_id, version?)             카드 전문과 다른 버전의 지원 여부
+
+    환경변수: SKALD_SCA_API_KEY, SKALD_SCA_PROJECT_ID, (선택) SKALD_SCA_BASE_URL
+    여러 버전의 카드를 섞지 않는 것이 핵심이다. 그래서 검색은 항상 버전 하나로 좁히고, 어느 버전인지 결과에 적는다.
+    """
+    from __future__ import annotations
+
+    import os
+    import re
+    import sys
+    import time
+    from typing import Any
+
+    import anyio
+
+    try:  # mcp 1.x
+        from mcp.server.fastmcp import FastMCP
+    except ImportError:  # mcp 2.x (Parrot 운영 이미지)
+        from mcp.server.mcpserver import MCPServer as FastMCP
+
+    STATUS = {"SUPPORTED": "지원", "CONDITIONAL": "조건부 지원", "NOT_SUPPORTED": "미지원"}
+    NOTICE = ("제품 소스와 대조해 발행한 공식 SCA 명세 카드다. 답변에 버전과 card_id 를 밝힌다. status 가 '미지원'일 때만 미지원이라고 답하고, "
+              "맞는 카드가 없으면 '확인된 SCA 명세가 없습니다'라고 답한다. '조건과 한계'를 빼지 않는다. "
+              "질문과 관련 없는 카드는 답변에서 언급하지 않는다.")
+
+    mcp = FastMCP(
+        "sparrow-sca-spec",
+        instructions=("Sparrow SCA(오픈소스·컴포넌트 분석)의 공식 명세 카드를 버전별로 검색한다. 컴포넌트, 오픈소스, 라이선스, SBOM, 의존성, "
+                      "락 파일, 패키지 매니저, 컨테이너 이미지, 컴포넌트 취약점, SCA 로그에 대한 질문이면 사용한다."),
+    )
+
+
+    class Sca:
+        def __init__(self) -> None:
+            import httpx
+
+            key, self.project = os.getenv("SKALD_SCA_API_KEY"), os.getenv("SKALD_SCA_PROJECT_ID")
+            if not key or not self.project:
+                raise RuntimeError("SKALD_SCA_API_KEY / SKALD_SCA_PROJECT_ID 가 필요합니다")
+            base = os.getenv("SKALD_SCA_BASE_URL", "https://ui.skald.sparrow.local/api").rstrip("/")
+            self.base = base
+            self.http = httpx.Client(timeout=60, verify=os.getenv("SKALD_VERIFY_TLS", "0") == "1", trust_env=False,
+                                     headers={"Authorization": f"Bearer {key}"})
+            self._index: tuple[float, dict[str, dict[str, dict]]] | None = None
+
+        def _req(self, method: str, path: str, **kw) -> Any:
+            for i in range(3):
+                r = self.http.request(method, self.base + path, **kw)
+                if r.status_code != 429:
+                    break
+                time.sleep(2 * (i + 1))
+            r.raise_for_status()
+            return r.json()
+
+        def index(self) -> dict[str, dict[str, dict]]:
+            """{버전: {card_id: {uuid, title, status}}}. 카드가 바뀌거나 회수되므로 10분만 기억한다."""
+            if self._index and self._index[0] > time.monotonic():
+                return self._index[1]
+            out: dict[str, dict[str, dict]] = {}
+            page = 1
+            while True:
+                d = self._req("GET", "/v1/memo", params={"page": page, "page_size": 100})
+                for r in d["results"]:
+                    m = r.get("metadata") or {}
+                    if m.get("version") and m.get("card_id"):
+                        out.setdefault(m["version"], {})[m["card_id"]] = {"uuid": r["uuid"], "title": r["title"], "status": m.get("status"),
+                                                                     "body": m.get("body_hash")}
+                if page >= d["total_pages"]:
+                    break
+                page += 1
+            self._index = (time.monotonic() + 600, out)
+            return out
+
+        def versions(self) -> list[str]:
+            return sorted(self.index(), key=lambda v: [int(x) for x in re.findall(r"\d+", v)], reverse=True)
+
+        def pick(self, version: str | None) -> tuple[str | None, str | None]:
+            """(쓸 버전, 못 고른 이유). 없는 버전을 다른 버전으로 바꾸지 않는다."""
+            have = self.versions()
+            if not have:
+                return None, "등록된 SCA 명세가 없습니다"
+            if not version or not version.strip():
+                return have[0], None
+            m = re.search(r"\d{4}(?:\.\d+)?", version)
+            want = m.group(0) if m else version.strip()
+            hit = [v for v in have if v == want or v.startswith(want + ".")]
+            return (hit[0], None) if hit else (None, f"SCA {want} 명세는 없습니다. 있는 버전: {', '.join(have)}")
+
+        def search(self, query: str, version: str, limit: int) -> list[dict]:
+            d = self._req("POST", "/v1/search", json={"query": query, "limit": min(50, limit * 4), "project_id": self.project, "filters": [
+                {"field": "version", "operator": "eq", "value": version, "filter_type": "custom_metadata"}]})
+            ids = list(dict.fromkeys(x["memo_uuid"] for x in d.get("results", [])))
+            cards = {c["uuid"]: k for k, c in self.index().get(version, {}).items()}
+            return [self.card(cards[u], version) for u in [x for x in ids if x in cards][:limit]]
+
+        def card(self, card_id: str, version: str) -> dict:
+            c = self.index()[version][card_id]
+            m = self._req("GET", f"/v1/memo/{c['uuid']}")
+            return {"card_id": card_id, "version": version, "title": m["title"],
+                    "status": STATUS.get(c["status"] or "", None), "status_by_version": self.by_version(card_id),
+                    **self.same_content(card_id, version),
+                    "content": self.history(card_id) + m["content"]}
+
+        def same_content(self, card_id: str, version: str) -> dict[str, list[str]]:
+            """지원 여부가 같아도 조건·설명은 버전마다 다를 수 있다. 내용까지 같은 버전과 다른 버전을 나눠 알려 준다."""
+            idx = self.index()
+            body = idx[version][card_id]["body"]
+            rest = [v for v in self.versions() if v != version and card_id in idx[v]]
+            return {"same_content_versions": [v for v in rest if body and idx[v][card_id]["body"] == body],
+                    "different_content_versions": [v for v in rest if not body or idx[v][card_id]["body"] != body]}
+
+        def history(self, card_id: str) -> str:
+            """지원 여부가 바뀐 카드면 어느 버전에서 바뀌었는지 계산한 문장. 바뀐 적이 없으면 빈 문자열."""
+            seq = [(v, s) for v, s in reversed(list(self.by_version(card_id).items()))]  # 옛 버전부터
+            steps = [f"{b}에서 '{y}'(으)로 바뀜 (바로 앞 {a}은 '{x}')" for (a, x), (b, y) in zip(seq, seq[1:])
+                     if x != y and x in STATUS.values() and y in STATUS.values()]
+            return f"[버전별 변화] {'; '.join(steps)}. 이 기능의 추가·변경 시점은 이 버전으로만 말한다." + chr(10) * 2 if steps else ""
+
+        def by_version(self, card_id: str) -> dict[str, str]:
+            """버전별 지원 여부. '언제부터 지원하나'를 가운데 버전을 건너뛰고 말하지 않게 검색 결과마다 함께 준다."""
+            idx = self.index()
+            return {v: STATUS.get(idx[v][card_id]["status"] or "", "지원 여부를 말하는 카드가 아님") if card_id in idx[v] else "카드 없음"
+                    for v in self.versions()}
+
+
+    _sca: Sca | None = None
+
+
+    def sca() -> Sca:
+        global _sca
+        if _sca is None:
+            _sca = Sca()
+        return _sca
+
+
+    @mcp.tool()
+    async def search_sca_specs(query: str, version: str | None = None, limit: int = 5) -> dict:
+        """Sparrow SCA(오픈소스·컴포넌트 분석)의 공식 명세 카드를 검색한다.
+
+        무엇을 지원하는지, 어떤 조건이 있는지, SCA 로그의 원인과 확인 방법을 찾을 때 쓴다. 컴포넌트, 오픈소스, 라이선스, SBOM,
+        의존성, 락 파일, 패키지 매니저(npm, pnpm, Maven, Gradle, pip, Go 등), 컨테이너 이미지, 컴포넌트 취약점이 주제이면 부른다.
+        한 번에 한 버전만 찾는다. 버전을 비교하려면 버전마다 따로 부른다.
+
+        Args:
+            query: 사용자의 질문이나 핵심어
+            version: 제품 버전 (예: "2611.1"). 사용자가 버전을 말했을 때만 넣는다. 비우면 최신 버전
+            limit: 결과 개수 (1~10, 기본 5)
+        """
+        if not query or not query.strip():
+            return {"error": "query가 비어 있습니다"}
+
+        def run() -> dict:
+            v, why = sca().pick(version)
+            if not v:
+                return {"results": [], "message": why}
+            res = sca().search(query.strip()[:500], v, max(1, min(int(limit), 10)))
+            out = {"version": v, "version_from": "사용자가 말한 버전" if version else "버전을 말하지 않아 최신 버전 사용",
+                   "available_versions": sca().versions(), "notice": NOTICE, "count": len(res), "results": res}
+            return out
+
+        try:
+            return await anyio.to_thread.run_sync(run)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"SCA 명세 검색 실패: {type(e).__name__}"}
+
+
+    @mcp.tool()
+    async def get_sca_card(card_id: str, version: str | None = None) -> dict:
+        """SCA 명세 카드 하나의 전문과, 같은 카드가 다른 버전에서 지원되는지를 가져온다.
+
+        Args:
+            card_id: search_sca_specs 가 돌려준 card_id (예: "collect.unsupported-js-locks")
+            version: 제품 버전. 비우면 최신 버전
+        """
+        def run() -> dict:
+            v, why = sca().pick(version)
+            if not v:
+                return {"error": why}
+            idx = sca().index()
+            if card_id not in idx[v]:
+                return {"error": f"SCA {v}에는 {card_id} 카드가 없습니다. 카드가 없다는 것이 미지원을 뜻하지는 않습니다.", "status_by_version": sca().by_version(card_id)}
+            return {**sca().card(card_id, v), "notice": NOTICE}
+
+        try:
+            return await anyio.to_thread.run_sync(run)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"SCA 명세 조회 실패: {type(e).__name__}"}
+
+
+    if __name__ == "__main__":
+        import logging
+
+        logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+        mcp.run()

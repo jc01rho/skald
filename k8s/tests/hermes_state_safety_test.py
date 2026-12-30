@@ -529,6 +529,8 @@ def test_hermes_snapshot_secret_keys_are_structural_and_complete():
         "SKALD_DISCORD_API_KEY",
         "SKALD_DISCORD_PROJECT_ID",
         "SKALD_PROJECT_ID",
+        "SKALD_SCA_API_KEY",
+        "SKALD_SCA_PROJECT_ID",
         "VISION_LLM_API_KEY",
     )
 
