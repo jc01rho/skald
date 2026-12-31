@@ -133,6 +133,18 @@ spec:
                                 name: hermes-gateway-secrets
                                 key: VISION_LLM_API_KEY
                                 optional: true
+                      - name: SKALD_SCA_API_KEY
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: SKALD_SCA_API_KEY
+                                optional: true
+                      - name: SKALD_SCA_PROJECT_ID
+                        valueFrom:
+                            secretKeyRef:
+                                name: hermes-gateway-secrets
+                                key: SKALD_SCA_PROJECT_ID
+                                optional: true
                   resources:
                       requests:
                           cpu: '250m'
@@ -158,6 +170,9 @@ spec:
                       - name: discord-search-mcp
                         mountPath: /opt/discord-search-mcp
                         readOnly: true
+                      - name: sca-spec-mcp
+                        mountPath: /opt/sca-spec-mcp
+                        readOnly: true
             volumes:
                 - name: hermes-config
                   configMap:
@@ -172,6 +187,10 @@ spec:
                 - name: discord-search-mcp
                   configMap:
                       name: discord-search-mcp
+                      optional: true
+                - name: sca-spec-mcp
+                  configMap:
+                      name: sca-spec-mcp
                       optional: true
             restartPolicy: Always
             terminationGracePeriodSeconds: 30
