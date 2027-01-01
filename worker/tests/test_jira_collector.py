@@ -84,7 +84,10 @@ class TestJiraCollector:
                 jql_filter="project = TEST",
             )
             jira_stub = MagicMock()
-            jira_stub.fields.return_value = []
+            jira_stub.fields.return_value = [
+                {"id": "summary", "name": "Summary"},
+                {"id": "customfield_10001", "name": "재현 절차"},
+            ]
             jira_stub.search_users.return_value = []
             collector._jira = jira_stub
             return collector
