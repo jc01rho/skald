@@ -77,12 +77,16 @@ class TestJiraCollector:
             mock_settings.jira_jql_filter = "project = TEST"
             mock_settings.worker_concurrency = 2
 
-            return JiraCollector(
+            collector = JiraCollector(
                 server="https://jira.test.com",
                 user="test-user",
                 password="test-pass",
                 jql_filter="project = TEST",
             )
+            # Field mappings are fetched from the live Jira API on first use; unit tests
+            # must not leave the process on a real network call to jira.test.com.
+            collector._fields_loaded = True
+            return collector
 
     @pytest.mark.asyncio
     async def test_fetch_issues(self, collector, sample_jira_issue):
