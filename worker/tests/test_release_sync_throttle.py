@@ -128,6 +128,33 @@ class TestCircuitBreakerBackoff:
         linked.assert_called_once_with("10000")
 
     @pytest.mark.asyncio
+    async def test_zero_recovery_time_still_waits_between_attempts(self, collector):
+        """A busy HALF_OPEN probe reports recovery_time 0; the loop must still wait instead of burning its retries."""
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        with (
+            patch.object(collector, "fetch_versions", new=AsyncMock(return_value=_versions(1))),
+            patch.object(
+                collector,
+                "sync_release",
+                new=AsyncMock(side_effect=CircuitBreakerError("skald-api", 0.0)),
+            ),
+            patch.object(collector, "_sync_previously_linked_jira", new=AsyncMock()),
+            patch("skald_worker.collectors.release_collector.asyncio.sleep", new=fake_sleep),
+            patch("skald_worker.collectors.release_collector.settings") as mock_settings,
+        ):
+            mock_settings.release_sync_delay_seconds = 0
+            mock_settings.release_sync_circuit_max_waits = 2
+            result = await collector.sync_all()
+
+        assert result == {"total": 1, "processed": 0, "failed": 1}
+        assert len(sleeps) == 2
+        assert all(seconds >= 1.0 for seconds in sleeps)
+
+    @pytest.mark.asyncio
     async def test_non_circuit_errors_still_fail_immediately(self, collector):
         """Ordinary errors keep the existing fail-fast accounting and linked-Jira refresh."""
         sleeps = []
