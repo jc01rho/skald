@@ -227,4 +227,91 @@ describe('_generateStreamingResponse', () => {
             '1차 답변: 질문을 확인했습니다. 최종 답변은 곧 자세한 근거와 함께 이어집니다.'
         )
     })
+
+    it('handles a RAG failure that arrives while the preview is still pending', async () => {
+        const { res, writes } = createMockResponse()
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => {
+            unhandled.push(reason)
+        }
+        process.on('unhandledRejection', onUnhandled)
+
+        let resolvePreview!: (value: string) => void
+        const pendingPreview = new Promise<string>((resolve) => {
+            resolvePreview = resolve
+        })
+        ;(previewAgentModule.generatePreview as jest.Mock).mockReturnValue(pendingPreview)
+        ;(ragGraphModule.ragGraph.invoke as jest.Mock).mockRejectedValue(new Error('rag boom'))
+
+        try {
+            const pending = _generateStreamingResponse({
+                res,
+                query: 'test query',
+                project,
+                chatId: undefined,
+                filters: [],
+                memoFilters: [],
+                clientSystemPrompt: null,
+                userContext: null,
+                distinctId: 'user:1',
+                parsedRagConfig: {
+                    llmProvider: 'cli-proxy-api',
+                    references: { enabled: false },
+                },
+                routeResult: { route: 'rag' },
+                previewCacheKey: 'preview-key',
+            })
+
+            await new Promise((resolve) => setImmediate(resolve))
+            await new Promise((resolve) => setImmediate(resolve))
+            expect(unhandled).toEqual([])
+
+            resolvePreview('preview text')
+            await pending
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+        }
+
+        expect(writes.join('')).toContain('"type":"error"')
+        expect(res.end).toHaveBeenCalled()
+    })
+
+    it('clears the keep-alive interval and ends the stream when user message persistence fails', async () => {
+        const { res, writes } = createMockResponse()
+        ;(chatUtils.createChatWithUserMessage as jest.Mock).mockRejectedValueOnce(new Error('db down'))
+        const setIntervalSpy = jest.spyOn(global, 'setInterval')
+        const clearIntervalSpy = jest.spyOn(global, 'clearInterval')
+
+        try {
+            await _generateStreamingResponse({
+                res,
+                query: 'test query',
+                project,
+                chatId: undefined,
+                filters: [],
+                memoFilters: [],
+                clientSystemPrompt: null,
+                userContext: null,
+                distinctId: 'user:1',
+                parsedRagConfig: {
+                    llmProvider: 'cli-proxy-api',
+                    references: { enabled: false },
+                },
+                routeResult: { route: 'rag' },
+                previewCacheKey: 'preview-key',
+            })
+
+            const keepAliveHandle = setIntervalSpy.mock.results[0]?.value
+            expect(clearIntervalSpy).toHaveBeenCalledWith(keepAliveHandle)
+            expect(writes.join('')).toContain('"type":"error"')
+            expect(res.end).toHaveBeenCalled()
+        } finally {
+            const leakedHandle = setIntervalSpy.mock.results[0]?.value
+            if (leakedHandle !== undefined && !clearIntervalSpy.mock.calls.some(([handle]) => handle === leakedHandle)) {
+                clearInterval(leakedHandle)
+            }
+            setIntervalSpy.mockRestore()
+            clearIntervalSpy.mockRestore()
+        }
+    })
 })

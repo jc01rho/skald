@@ -619,62 +619,11 @@ export const _generateStreamingResponse = async ({
         }
     }, 15000)
 
-    // Phase 1 — early persistence
-    const { chatUuid, messageGroupId } = await createChatWithUserMessage(project, query, chatId, clientSystemPrompt)
-
-    // accepted
-    res.write(`data: ${JSON.stringify({ type: 'accepted', chat_id: chatUuid })}\n\n`)
-
-    // Try to emit preview before expensive RAG work.
-    // Reuse the non-stream cache shape so previously answered identical queries
-    // can surface a meaningful first-pass answer immediately.
-    const cachedResponseForPreview = await getCachedResponse(previewCacheKey)
-    const cheapPreview = buildPreviewResponse({ routeResult, cachedResponse: cachedResponseForPreview })
+    let chatUuid = ''
+    let messageGroupId = ''
     const querySimplicity = classifyQuerySimplicity(query)
-    const fastRetrievalProfile = FAST_RETRIEVAL_PROFILES[querySimplicity]
-
-    let previewResponse = cheapPreview
+    let previewResponse: string | null = ''
     let fastPreviewEmitted = false
-
-    res.write(`data: ${JSON.stringify({ type: 'progress', status: 'searching' })}\n\n`)
-    logger.info(
-        { provider: parsedRagConfig.llmProvider, hasPreview: !!previewResponse, querySimplicity },
-        'Starting RAG process for stream'
-    )
-
-    const fastPreviewPromise = previewResponse
-        ? Promise.resolve(previewResponse)
-        : (async () => {
-              try {
-                  const fastRetrieveResult = await fastRetrieve({
-                      project,
-                      query,
-                      filters: memoFilters,
-                      limit: fastRetrievalProfile.topK,
-                      similarityThreshold: fastRetrievalProfile.similarityThreshold,
-                  })
-
-                  return await generatePreview({
-                      query,
-                      context: fastRetrieveResult.contextStr,
-                      maxLength: fastRetrievalProfile.maxPreviewChars,
-                  })
-              } catch (error) {
-                  logger.warn({ err: error }, 'Fast preview stage failed, falling back to default preview copy')
-                  return DEFAULT_STREAMING_PREVIEW
-              }
-          })()
-
-    const deepStagePromise = ragGraph.invoke({
-        query,
-        project,
-        chatId: chatUuid,
-        filters,
-        clientSystemPrompt,
-        userContext,
-        ragConfig: parsedRagConfig,
-    })
-
     let fullResponse = ''
     let streamingRerankedResults: Array<{ memo_uuid?: string }> = []
     let streamingContextLength = 0
@@ -682,7 +631,67 @@ export const _generateStreamingResponse = async ({
     let streamingLookupHit = false
     let streamingDecompositionUsed = false
     let usedUserContext = userContext !== null
+
     try {
+        // Phase 1 — early persistence
+        const persisted = await createChatWithUserMessage(project, query, chatId, clientSystemPrompt)
+        chatUuid = persisted.chatUuid
+        messageGroupId = persisted.messageGroupId
+
+        // accepted
+        res.write(`data: ${JSON.stringify({ type: 'accepted', chat_id: chatUuid })}\n\n`)
+
+        // Try to emit preview before expensive RAG work.
+        // Reuse the non-stream cache shape so previously answered identical queries
+        // can surface a meaningful first-pass answer immediately.
+        const cachedResponseForPreview = await getCachedResponse(previewCacheKey)
+        const cheapPreview = buildPreviewResponse({ routeResult, cachedResponse: cachedResponseForPreview })
+        const fastRetrievalProfile = FAST_RETRIEVAL_PROFILES[querySimplicity]
+
+        previewResponse = cheapPreview
+
+        res.write(`data: ${JSON.stringify({ type: 'progress', status: 'searching' })}\n\n`)
+        logger.info(
+            { provider: parsedRagConfig.llmProvider, hasPreview: !!previewResponse, querySimplicity },
+            'Starting RAG process for stream'
+        )
+
+        const fastPreviewPromise = previewResponse
+            ? Promise.resolve(previewResponse)
+            : (async () => {
+                  try {
+                      const fastRetrieveResult = await fastRetrieve({
+                          project,
+                          query,
+                          filters: memoFilters,
+                          limit: fastRetrievalProfile.topK,
+                          similarityThreshold: fastRetrievalProfile.similarityThreshold,
+                      })
+
+                      return await generatePreview({
+                          query,
+                          context: fastRetrieveResult.contextStr,
+                          maxLength: fastRetrievalProfile.maxPreviewChars,
+                      })
+                  } catch (error) {
+                      logger.warn({ err: error }, 'Fast preview stage failed, falling back to default preview copy')
+                      return DEFAULT_STREAMING_PREVIEW
+                  }
+              })()
+
+        const deepStagePromise = ragGraph.invoke({
+            query,
+            project,
+            chatId: chatUuid,
+            filters,
+            clientSystemPrompt,
+            userContext,
+            ragConfig: parsedRagConfig,
+        })
+        // The preview stage can take seconds; attach a handler now so a fast RAG failure
+        // does not surface as an unhandled rejection before the await below.
+        deepStagePromise.catch(() => undefined)
+
         previewResponse = (await fastPreviewPromise)?.trim() || DEFAULT_STREAMING_PREVIEW
         res.write(`data: ${JSON.stringify({ type: 'preview', content: previewResponse })}\n\n`)
         fastPreviewEmitted = true
