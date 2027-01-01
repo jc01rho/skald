@@ -16,6 +16,17 @@ DevCenter 보고에 적절한 task를 찾지 못했을 경우, PROJECT-147의 �
 
 Skald는 프로덕션 RAG 플랫폼입니다. 루트는 React/Vite 프론트엔드이고, `backend/`(TS API), `worker/`(Python 수집기), `embedding-service/`(Python 임베딩/리랭크), `hermes-runtime/`(Hermes Discord gateway 이미지), `k8s/`(배포)로 분리된 **inverted monorepo** 구조입니다.
 
+## REPOSITORIES (GITLAB PRIMARY)
+
+저장소는 두 개다. 사내 GitLab이 **primary**, GitHub는 **미러**다. 머지 대상은 항상 `gitlab/main`이다.
+
+- `gitlab` (primary): `git@gitlab.git.sparrow.local:whrho/parrot.git` (GitLab project `whrho/parrot`).
+- `origin` (mirror): `https://github.com/jc01rho/skald.git` (GitHub fork, Issues 비활성).
+- GitHub PR 머지는 GitLab `main`에 자동으로 들어가지 않는다. GitHub PR로 머지했더라도 `gitlab/main`에 반영하고 커밋이 조상인지 읽어 확인한다. 반대로 GitLab MR 머지 커밋(k8s/hermes, sca-spec-mcp 등)은 GitHub `main`에 없을 수 있다.
+- `gitlab/main` 반영: `git fetch gitlab` 후 `gitlab/main` 기준 워크트리에서 작업하고 `git push gitlab HEAD:refs/heads/main`으로 직접 푸시할 수 있다(2027-01-01 확인). GitLab MR을 쓸 때 merge-gate는 `--gitlab`이 필요하고 토큰은 `~/.config/autotest-group/gitlab.env`에 있어야 한다.
+- `origin`의 fetch refspec은 `+refs/*:refs/*`라서 `git fetch origin`이 로컬 브랜치와 `refs/heads/main`을 덮어쓴다. GitHub `main`을 받을 때는 `git fetch origin refs/heads/main:refs/remotes/origin/main`처럼 명시적 refspec을 쓴다.
+- 저장소는 bare 클론이고 작업 워크트리는 `.worktrees/` 아래에 만든다.
+
 ## STRUCTURE
 
 ```text
