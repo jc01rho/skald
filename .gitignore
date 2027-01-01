@@ -196,3 +196,6 @@ k8s/hermes-gateway-configmap.local.yaml
 .tldr/
 .gitnexus
 rag-reference/
+
+# Node compile cache (NODE_COMPILE_CACHE)
+node-compile-cache/
