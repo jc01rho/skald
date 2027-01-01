@@ -83,9 +83,10 @@ class TestJiraCollector:
                 password="test-pass",
                 jql_filter="project = TEST",
             )
-            # Field mappings are fetched from the live Jira API on first use; unit tests
-            # must not leave the process on a real network call to jira.test.com.
-            collector._fields_loaded = True
+            jira_stub = MagicMock()
+            jira_stub.fields.return_value = []
+            jira_stub.search_users.return_value = []
+            collector._jira = jira_stub
             return collector
 
     @pytest.mark.asyncio
