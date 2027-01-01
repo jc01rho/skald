@@ -253,3 +253,72 @@ class TestCircuitBreakerExclusions:
         breaker.record_failure(ValueError("not excluded"))
 
         assert breaker.state == CircuitState.OPEN
+
+
+class TestCircuitBreakerProbeOwnership:
+    """Only the call that acquired the HALF_OPEN probe lock may release it and decide recovery."""
+
+    @pytest.mark.asyncio
+    async def test_call_admitted_closed_does_not_release_probe_lock(self):
+        config = CircuitBreakerConfig(failure_threshold=2, recovery_timeout=0.0, success_threshold=2)
+        breaker = CircuitBreaker("probe-owner", config)
+        a_in, a_release = asyncio.Event(), asyncio.Event()
+        b_in, b_release = asyncio.Event(), asyncio.Event()
+
+        async def call_a():
+            async with breaker:
+                a_in.set()
+                await a_release.wait()
+
+        async def call_b():
+            async with breaker:
+                b_in.set()
+                await b_release.wait()
+
+        task_a = asyncio.create_task(call_a())
+        await a_in.wait()
+        breaker.record_failure(Exception("f1"))
+        breaker.record_failure(Exception("f2"))
+        assert breaker.state == CircuitState.HALF_OPEN
+
+        task_b = asyncio.create_task(call_b())
+        await b_in.wait()
+
+        # A entered while CLOSED and finishes while B is the HALF_OPEN probe.
+        a_release.set()
+        await task_a
+
+        assert breaker._state.half_open_lock.locked()
+        assert breaker._state.success_count == 0
+        with pytest.raises(CircuitBreakerError):
+            async with breaker:
+                pass
+
+        b_release.set()
+        await task_b
+        assert not breaker._state.half_open_lock.locked()
+
+    @pytest.mark.asyncio
+    async def test_busy_probe_rejection_reports_positive_retry_delay(self):
+        config = CircuitBreakerConfig(failure_threshold=1, recovery_timeout=0.0, success_threshold=2)
+        breaker = CircuitBreaker("busy-probe", config)
+        breaker.record_failure(Exception("f"))
+        assert breaker.state == CircuitState.HALF_OPEN
+
+        probe_in, probe_release = asyncio.Event(), asyncio.Event()
+
+        async def probe():
+            async with breaker:
+                probe_in.set()
+                await probe_release.wait()
+
+        task = asyncio.create_task(probe())
+        await probe_in.wait()
+
+        with pytest.raises(CircuitBreakerError) as exc_info:
+            async with breaker:
+                pass
+
+        assert exc_info.value.recovery_time > 0
+        probe_release.set()
+        await task

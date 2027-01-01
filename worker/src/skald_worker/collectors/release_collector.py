@@ -19,6 +19,9 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_MIN_WAIT = 1.0
+# A CircuitBreakerError can carry 0 recovery time (e.g. a HALF_OPEN probe is in flight).
+# The backoff loop must still wait between attempts instead of burning them instantly.
+MIN_CIRCUIT_WAIT_SECONDS = 1.0
 DEFAULT_RETRY_MAX_WAIT = 30.0
 
 RELEASE_PROJECTS = ["SPARROW", "SPSAST", "SPDAST"]
@@ -540,13 +543,14 @@ class ReleaseCollector:
                         error=str(exc),
                     )
                     break
+                wait_seconds = max(exc.recovery_time, MIN_CIRCUIT_WAIT_SECONDS)
                 logger.warning(
                     "Skald circuit open; waiting before retrying release",
                     version_id=version_id,
-                    wait_seconds=exc.recovery_time,
+                    wait_seconds=wait_seconds,
                     attempt=attempt + 1,
                 )
-                await asyncio.sleep(exc.recovery_time)
+                await asyncio.sleep(wait_seconds)
             except Exception as exc:
                 logger.error(
                     "Failed to sync release",

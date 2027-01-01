@@ -34,7 +34,6 @@ def test_functional_spec_mcp_uses_stateless_router_and_revision_workers():
         "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
     }
     assert worker["spec"]["replicas"] == 2
-    assert worker["spec"]["serviceName"] == "functional-spec-mcp-worker-0e8d9f5a"
     assert worker["spec"]["updateStrategy"] == {"type": "OnDelete"}
     assert router["spec"]["template"]["spec"]["imagePullSecrets"] == [
         {"name": "ghcr-pull-secret"}
@@ -78,17 +77,40 @@ def test_functional_spec_mcp_services_keep_initial_and_session_routing_separate(
     assert router["spec"]["selector"]["component"] == "functional-spec-mcp-router"
     assert worker["spec"]["clusterIP"] == "None"
     assert worker["spec"]["publishNotReadyAddresses"] is True
-    assert worker["metadata"]["name"] == "functional-spec-mcp-worker-0e8d9f5a"
-    assert initial["metadata"]["name"] == "functional-spec-mcp-worker-0e8d9f5a-active"
-    assert initial["spec"]["selector"]["revision"] == "0e8d9f5a"
 
 
-def test_functional_spec_mcp_config_has_no_stale_draining_revision():
-    worker_config, router_config = load_documents(CONFIGMAP_PATH)
-
-    assert worker_config["metadata"]["name"] == "functional-spec-mcp-worker-config-0e8d9f5a"
-    assert router_config["data"]["MCP_ROUTER_ACTIVE_REVISION"] == "0e8d9f5a"
-    assert router_config["data"]["MCP_ROUTER_DRAINING_REVISIONS"] == ""
+def test_revision_matches_the_image_across_workers_services_and_router():
+    worker = load_documents(WORKER_PATH)[0]
+    worker_config, = load_documents(CONFIGMAP_PATH)
+    router_config, = load_documents(CONFIGMAP_PATH.with_name("functional-spec-mcp-router-configmap.yaml"))
+    router = next(d for d in load_documents(DEPLOYMENT_PATH) if d["kind"] == "Deployment")
+    _, headless, active = load_documents(ROOT / "k8s" / "functional-spec-mcp-service.yaml")
+    container = worker["spec"]["template"]["spec"]["containers"][0]
+    router_pod = router["spec"]["template"]
+    router_container = router_pod["spec"]["containers"][0]
+    digest = container["image"].split("@sha256:")[1]
+    assert len(digest) == 64
+    revision = digest[:8]
+    name = f"functional-spec-mcp-worker-{revision}"
+    assert router_container["image"] == container["image"]
+    assert worker["metadata"]["name"] == worker["spec"]["serviceName"] == name
+    assert headless["metadata"]["name"] == name
+    assert active["metadata"]["name"] == f"{name}-active"
+    labels = worker["spec"]["template"]["metadata"]["labels"]
+    assert labels["revision"] == worker["metadata"]["labels"]["revision"] == revision
+    for selector in (worker["spec"]["selector"]["matchLabels"], headless["spec"]["selector"], active["spec"]["selector"]):
+        assert selector["revision"] == revision
+        assert selector.items() <= labels.items()
+    assert worker_config["data"]["MCP_SESSION_REVISION"] == revision
+    assert worker_config["metadata"]["name"] == f"functional-spec-mcp-worker-config-{revision}"
+    assert container["envFrom"][0]["configMapRef"]["name"] == worker_config["metadata"]["name"]
+    assert router_container["envFrom"][0]["configMapRef"]["name"] == router_config["metadata"]["name"]
+    assert router_pod["metadata"]["annotations"]["skald.io/mcp-active-revision"] == revision
+    data = router_config["data"]
+    assert data["MCP_ROUTER_ACTIVE_REVISION"] == revision
+    assert data["MCP_ROUTER_ACTIVE_WORKER_URL"] == f"http://{name}-active.skald.svc.cluster.local:8080"
+    assert data["MCP_ROUTER_DRAINING_REVISIONS"] == ""
+    assert f'worker_statefulset="{name}"' in DEPLOY_SCRIPT.read_text()
 
 
 def test_functional_spec_mcp_uses_its_own_envoy_gateway_and_mcp_route():
@@ -119,10 +141,7 @@ def test_deploy_script_applies_and_waits_for_functional_spec_mcp():
     assert 'StatefulSet revision is not converged for OnDelete strategy' in deploy_script
     assert "jsonpath='{.status.updatedReplicas}'" in deploy_script
     assert "jsonpath='{.status.currentRevision}'" not in deploy_script
-    assert (
-        'kubectl rollout status statefulset/functional-spec-mcp-worker-0e8d9f5a '
-        '-n "$NAMESPACE"'
-    ) not in deploy_script
+    assert "kubectl rollout status statefulset/functional-spec-mcp-worker-" not in deploy_script
     main_body = deploy_script[
         deploy_script.index("main()"): deploy_script.index("show_help()")
     ]
@@ -145,7 +164,8 @@ def test_deploy_script_waits_for_new_workers_before_router_cutover():
         'kubectl apply -f functional-spec-mcp-deployment.yaml -n "$NAMESPACE"'
     )
 
-    assert worker_apply < worker_ready < router_apply
+    publish = deploy_script.index('kubectl apply -n "$NAMESPACE" -f - <<< "$router_manifest"')
+    assert worker_apply < worker_ready < publish < router_apply
 
 
 def test_deploy_script_retires_drained_functional_spec_mcp_revisions():
@@ -248,6 +268,15 @@ def test_retire_deletes_every_idle_revision_without_touching_draining_list(tmp_p
     assert f"delete statefulset functional-spec-mcp-worker-{IDLE_REVISION}" in calls
     assert "patch configmap functional-spec-mcp-router-config" not in calls
     assert "rollout restart deployment/functional-spec-mcp-router" not in calls
+
+
+def test_retire_preserves_worker_when_session_count_is_invalid(tmp_path):
+    harness, log = _write_harness(tmp_path, busy_sessions="unknown")
+    result = _run(harness)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text()
+    assert f"delete statefulset functional-spec-mcp-worker-{BUSY_REVISION}" not in calls
+    assert f"delete statefulset functional-spec-mcp-worker-{IDLE_REVISION}" in calls
 
 
 def test_retire_keeps_every_busy_revision_when_several_are_busy(tmp_path):

@@ -2,7 +2,7 @@ import { Project } from '@/entities/Project'
 import { MemoFilter } from '@/lib/filterUtils'
 import { EmbeddingService } from '@/services/embeddingService'
 import { memoChunkVectorSearch, MemoChunkWithDistance, memoSummaryVectorSearch } from '@/embeddings/vectorSearch'
-import { getTitleAndSummaryAndContentForMemoList } from '@/queries/memo'
+import { getTitleAndSummaryAndContentForMemoList, type MemoProperties } from '@/queries/memo'
 import { StateGraph, END } from '@langchain/langgraph'
 import { Annotation } from '@langchain/langgraph'
 import { RerankService } from '@/services/rerankService'
@@ -19,6 +19,12 @@ export interface SearchResult {
     memo_uuid: string
     memo_title: string
     memo_summary: string
+    source?: string | null
+    doc_type?: string | null
+    source_url?: string
+    client_reference_id?: string | null
+    spec_disposition?: string | null
+    archived?: boolean
     content_snippet: string
     chunk_content: string
     distance: number
@@ -39,7 +45,7 @@ const SearchGraphState = Annotation.Root({
     limit: Annotation<number>,
     filters: Annotation<MemoFilter[]>,
     chunkResults: Annotation<MemoChunkWithDistance[] | null>,
-    memoPropertiesMap: Annotation<Map<string, { title: string; summary: string; content: string }> | null>,
+    memoPropertiesMap: Annotation<Map<string, MemoProperties> | null>,
     rerankedResults: Annotation<RerankResult[]>,
     results: Annotation<SearchResult[]>,
 })
@@ -273,6 +279,12 @@ function buildResultsNode(state: typeof SearchGraphState.State) {
             memo_uuid: originalChunk.chunk.memo_uuid,
             memo_title: memo?.title || '',
             memo_summary: memo?.summary || '',
+            source: memo?.source,
+            doc_type: memo?.doc_type,
+            source_url: memo?.source_url,
+            client_reference_id: memo?.client_reference_id,
+            spec_disposition: memo?.spec_disposition,
+            archived: memo?.archived,
             content_snippet: memo?.content.slice(0, 100) || '',
             chunk_content: originalChunk.chunk.chunk_content || '',
             // Convert relevance_score (0-1) to distance (lower is better, so invert)

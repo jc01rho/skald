@@ -24,6 +24,10 @@ logger = structlog.get_logger(__name__)
 
 T = TypeVar("T")
 
+# A rejected caller that collides with an in-flight HALF_OPEN probe has no
+# known recovery time yet; it must still wait at least this long before retrying.
+HALF_OPEN_PROBE_RETRY_SECONDS = 1.0
+
 
 class CircuitState(Enum):
     """Circuit breaker states."""
@@ -99,6 +103,7 @@ class CircuitBreaker:
         self.name = name
         self.config = config or CircuitBreakerConfig()
         self._state = CircuitBreakerState()
+        self._probe_holder: asyncio.Task[Any] | None = None
 
     @property
     def state(self) -> CircuitState:
@@ -219,21 +224,31 @@ class CircuitBreaker:
             # Only allow one request through at a time in half-open state
             acquired = self._state.half_open_lock.locked()
             if acquired:
-                raise CircuitBreakerError(self.name, self.time_until_recovery)
+                raise CircuitBreakerError(
+                    self.name,
+                    max(self.config.recovery_timeout, HALF_OPEN_PROBE_RETRY_SECONDS),
+                )
             await self._state.half_open_lock.acquire()
+            self._probe_holder = asyncio.current_task()
 
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
         """Context manager exit."""
-        # Release half-open lock if held
-        if self._state.half_open_lock.locked():
-            self._state.half_open_lock.release()
-
-        if exc_val is None:
-            self.record_success()
-        elif isinstance(exc_val, Exception):
-            self.record_failure(exc_val)
+        is_probe = self._probe_holder is not None and self._probe_holder is asyncio.current_task()
+        try:
+            # Only the probe that holds the HALF_OPEN lock decides recovery, and only while
+            # the circuit is still HALF_OPEN. Calls admitted before the transition must not
+            # count toward recovery or release a lock they never acquired.
+            if is_probe or self._state.state != CircuitState.HALF_OPEN:
+                if exc_val is None:
+                    self.record_success()
+                elif isinstance(exc_val, Exception):
+                    self.record_failure(exc_val)
+        finally:
+            if is_probe:
+                self._probe_holder = None
+                self._state.half_open_lock.release()
 
         # Don't suppress exceptions
         return False
