@@ -77,12 +77,20 @@ class TestJiraCollector:
             mock_settings.jira_jql_filter = "project = TEST"
             mock_settings.worker_concurrency = 2
 
-            return JiraCollector(
+            collector = JiraCollector(
                 server="https://jira.test.com",
                 user="test-user",
                 password="test-pass",
                 jql_filter="project = TEST",
             )
+            jira_stub = MagicMock()
+            jira_stub.fields.return_value = [
+                {"id": "summary", "name": "Summary"},
+                {"id": "customfield_10001", "name": "재현 절차"},
+            ]
+            jira_stub.search_users.return_value = []
+            collector._jira = jira_stub
+            return collector
 
     @pytest.mark.asyncio
     async def test_fetch_issues(self, collector, sample_jira_issue):
