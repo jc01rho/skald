@@ -30,6 +30,9 @@ const bm25Row = {
 
 function mockExecute(options: { vectorFails?: boolean; bm25Fails?: boolean } = {}) {
     const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('extversion')) {
+            return [{ extversion: '0.7.4' }]
+        }
         if (sql.includes('set_config')) {
             return []
         }
@@ -45,12 +48,8 @@ function mockExecute(options: { vectorFails?: boolean; bm25Fails?: boolean } = {
         return [bm25Row]
     })
 
-    const connection = { execute }
-    const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
-    DI.em = {
-        getConnection: () => connection,
-        transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
-    } as any
+    const connection = { execute, transactional: async (callback: (trx: string) => Promise<unknown>) => callback('tx') }
+    DI.em = { getConnection: () => connection } as any
 
     return execute
 }

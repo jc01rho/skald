@@ -13,6 +13,9 @@ describe('HybridSearch manual submission metadata retrieval', () => {
 
     it('includes metadata search_text matches in trigram search results', async () => {
         const execute = jest.fn(async (sql: string) => {
+            if (sql.includes('extversion')) {
+                return [{ extversion: '0.7.4' }]
+            }
             if (sql.includes('set_config') || sql.includes('vector_score')) {
                 return []
             }
@@ -26,13 +29,9 @@ describe('HybridSearch manual submission metadata retrieval', () => {
                 },
             ]
         })
-        const connection = { execute }
-        const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
+        const connection = { execute, transactional: async (callback: (trx: string) => Promise<unknown>) => callback('tx') }
 
-        DI.em = {
-            getConnection: () => connection,
-            transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
-        } as any
+        DI.em = { getConnection: () => connection } as any
 
         const project = { uuid: 'project-1' } as any
 
@@ -54,6 +53,9 @@ describe('HybridSearch manual submission metadata retrieval', () => {
 
     it('includes metadata search_text matches in full-text search results', async () => {
         const execute = jest.fn(async (sql: string) => {
+            if (sql.includes('extversion')) {
+                return [{ extversion: '0.7.4' }]
+            }
             if (sql.includes('set_config') || sql.includes('vector_score')) {
                 return []
             }
@@ -67,13 +69,9 @@ describe('HybridSearch manual submission metadata retrieval', () => {
                 },
             ]
         })
-        const connection = { execute }
-        const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
+        const connection = { execute, transactional: async (callback: (trx: string) => Promise<unknown>) => callback('tx') }
 
-        DI.em = {
-            getConnection: () => connection,
-            transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
-        } as any
+        DI.em = { getConnection: () => connection } as any
 
         const project = { uuid: 'project-2' } as any
 
