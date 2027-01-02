@@ -232,19 +232,31 @@ export class HybridSearchService {
             whereClause += ' AND ' + whereConditions.join(' AND ')
         }
 
+        // pgvector only uses the HNSW index for an ascending `ORDER BY <distance> LIMIT n`, so the
+        // nearest rows are selected by distance first and the cosine score is derived outside.
         const sql = `
             SELECT
-                skald_memochunk.uuid,
-                skald_memochunk.chunk_content,
-                skald_memochunk.memo_uuid,
-                skald_memo.title AS memo_title,
-                skald_memo.metadata->>'doc_type' AS doc_type,
-                (1 - ${distanceSql}) as vector_score
-            FROM skald_memochunk
-            JOIN skald_memo ON skald_memochunk.memo_id = skald_memo.uuid
-            ${whereClause}
-            ORDER BY vector_score DESC
-            LIMIT ?
+                nearest.uuid,
+                nearest.chunk_content,
+                nearest.memo_uuid,
+                nearest.memo_title,
+                nearest.doc_type,
+                (1 - nearest.distance) as vector_score
+            FROM (
+                SELECT
+                    skald_memochunk.uuid,
+                    skald_memochunk.chunk_content,
+                    skald_memochunk.memo_uuid,
+                    skald_memo.title AS memo_title,
+                    skald_memo.metadata->>'doc_type' AS doc_type,
+                    ${distanceSql} AS distance
+                FROM skald_memochunk
+                JOIN skald_memo ON skald_memochunk.memo_id = skald_memo.uuid
+                ${whereClause}
+                ORDER BY distance
+                LIMIT ?
+            ) AS nearest
+            ORDER BY nearest.distance
         `
 
         try {

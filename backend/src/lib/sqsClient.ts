@@ -10,7 +10,8 @@ import {
 import { AWS_REGION, SQS_QUEUE_URL } from '@/settings'
 
 const MAX_MESSAGES = 10
-const WAIT_TIME_SECONDS = 1
+// SQS maximum long poll: an idle consumer waits on the receive call instead of polling every second.
+const WAIT_TIME_SECONDS = 20
 
 /**
  * Memo processing (document extraction + LLM calls) routinely runs longer than a minute,

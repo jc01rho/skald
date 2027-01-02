@@ -73,6 +73,7 @@ export const startExpressServer = async (
         cors({
             origin: CORS_ALLOWED_ORIGINS,
             credentials: CORS_ALLOW_CREDENTIALS,
+            maxAge: 86400,
         })
     )
 
