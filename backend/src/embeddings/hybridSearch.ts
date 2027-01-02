@@ -5,6 +5,7 @@ import { logger } from '@/lib/logger'
 import { detectLanguage, Language } from '@/lib/languageDetector'
 import { cacheSearchResults, getCachedSearchResults } from '@/lib/ragCache'
 import { CHUNK_VECTOR_DISTANCE_SQL, CHUNK_VECTOR_PRESENCE_SQL } from '@/embeddings/vectorSearch'
+import { DEFAULT_HNSW_CONFIG } from '@/lib/hnswOptimization'
 
 // RRF (Reciprocal Rank Fusion) constant - standard value from OneRAG
 const RRF_K = 60
@@ -260,7 +261,17 @@ export class HybridSearchService {
         `
 
         try {
-            const results = await DI.em.getConnection().execute<any[]>(sql, allParams)
+            const efSearch = Math.max(DEFAULT_HNSW_CONFIG.efSearch, topK * 2)
+            const results = await DI.em.transactional(async (em) => {
+                const connection = em.getConnection()
+                // Transaction-local tuning on the same connection as the query. The DO block keeps an
+                // older pgvector (no `hnsw.iterative_scan`) from aborting the transaction.
+                await connection.execute(
+                    `DO $$ BEGIN PERFORM set_config('hnsw.iterative_scan', 'strict_order', true); EXCEPTION WHEN OTHERS THEN NULL; END $$`
+                )
+                await connection.execute("SELECT set_config('hnsw.ef_search', ?, true)", [String(efSearch)])
+                return connection.execute<any[]>(sql, allParams)
+            })
 
             return (results || []).map((row) => ({
                 uuid: row.uuid,

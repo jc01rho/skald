@@ -218,15 +218,15 @@ class EmbeddingService {
             )
 
             const rawEmbeddings = await this.requestEmbeddingsBatch(uncachedContents, endpoint)
-            const cacheWrites: Promise<void>[] = []
+            const embeddingsToCache: Array<{ content: string; embedding: number[] }> = []
             for (let j = 0; j < uncachedIndices.length; j++) {
                 const embedding = this.validateEmbedding(rawEmbeddings[j])
                 results[uncachedIndices[j]] = embedding
                 if (useCache) {
-                    cacheWrites.push(cacheEmbedding(uncachedContents[j], embedding))
+                    embeddingsToCache.push({ content: uncachedContents[j], embedding })
                 }
             }
-            await Promise.all(cacheWrites)
+            await Promise.all(embeddingsToCache.map(({ content, embedding }) => cacheEmbedding(content, embedding)))
         }
 
         return results as number[][]

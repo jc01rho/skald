@@ -12,10 +12,11 @@ describe('HybridSearch manual submission metadata retrieval', () => {
     })
 
     it('includes metadata search_text matches in trigram search results', async () => {
-        const execute = jest
-            .fn()
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([
+        const execute = jest.fn(async (sql: string) => {
+            if (sql.includes('set_config') || sql.includes('vector_score')) {
+                return []
+            }
+            return [
                 {
                     uuid: 'chunk-1',
                     chunk_content: '수동 제출 메모 본문',
@@ -23,10 +24,14 @@ describe('HybridSearch manual submission metadata retrieval', () => {
                     memo_title: '내부 참고 문서',
                     bm25_score: 0.92,
                 },
-            ])
+            ]
+        })
+        const connection = { execute }
 
         DI.em = {
-            getConnection: () => ({ execute }),
+            getConnection: () => connection,
+            transactional: async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
+                callback({ getConnection: () => connection }),
         } as any
 
         const project = { uuid: 'project-1' } as any
@@ -43,15 +48,16 @@ describe('HybridSearch manual submission metadata retrieval', () => {
 
         expect(results.map((result) => result.memo_uuid)).toContain('memo-27000')
 
-        const trgmSql = execute.mock.calls[1]?.[0] as string
-        expect(trgmSql).toContain("metadata->>'search_text'")
+        const trgmSql = execute.mock.calls.map((call) => String(call[0])).find((sql) => sql.includes("metadata->>'search_text'"))
+        expect(trgmSql).toBeDefined()
     })
 
     it('includes metadata search_text matches in full-text search results', async () => {
-        const execute = jest
-            .fn()
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([
+        const execute = jest.fn(async (sql: string) => {
+            if (sql.includes('set_config') || sql.includes('vector_score')) {
+                return []
+            }
+            return [
                 {
                     uuid: 'chunk-2',
                     chunk_content: 'legacy error details',
@@ -59,10 +65,14 @@ describe('HybridSearch manual submission metadata retrieval', () => {
                     memo_title: 'legacy sast docs',
                     bm25_score: 0.88,
                 },
-            ])
+            ]
+        })
+        const connection = { execute }
 
         DI.em = {
-            getConnection: () => ({ execute }),
+            getConnection: () => connection,
+            transactional: async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
+                callback({ getConnection: () => connection }),
         } as any
 
         const project = { uuid: 'project-2' } as any
@@ -79,7 +89,7 @@ describe('HybridSearch manual submission metadata retrieval', () => {
 
         expect(results.map((result) => result.memo_uuid)).toContain('memo-450002')
 
-        const fullTextSql = execute.mock.calls[1]?.[0] as string
-        expect(fullTextSql).toContain("metadata->>'search_text'")
+        const fullTextSql = execute.mock.calls.map((call) => String(call[0])).find((sql) => sql.includes("metadata->>'search_text'"))
+        expect(fullTextSql).toBeDefined()
     })
 })

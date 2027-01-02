@@ -7,9 +7,10 @@ jest.mock('@/settings', () => ({
     EMBEDDING_V2_URL: 'http://embedding-v2.test',
 }))
 
-jest.mock('@/di', () => ({
-    DI: { em: { getConnection: () => ({ execute: mockExecute }) } },
-}))
+jest.mock('@/di', () => {
+    const em = { getConnection: () => ({ execute: mockExecute }) }
+    return { DI: { em: { ...em, transactional: async (callback: (tx: typeof em) => unknown) => callback(em) } } }
+})
 
 jest.mock('@/agents/memoSummaryAgent', () => ({ memoSummaryAgent: { summarize: jest.fn() } }))
 jest.mock('@/agents/memoTagsAgent', () => ({ memoTagsAgent: { extractTags: jest.fn() } }))
