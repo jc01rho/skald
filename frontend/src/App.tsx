@@ -1,19 +1,32 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
-import { useEffect } from 'react'
-import { LoginPage } from '@/pages/LoginPage'
-import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
-import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useAuthStore } from '@/stores/authStore'
-import { SignupFlow, SignupFlowStep } from '@/components/SignupFlow'
+import { SignupFlowStep } from '@/components/SignupFlowStep'
 import { privateRoutes } from '@/routes'
-import { UpgradePromptDialog } from '@/components/Subscription/UpgradePromptDialog'
 import { useUpgradePromptStore } from '@/stores/upgradePromptStore'
+import { RouteErrorBoundary } from '@/components/RouteErrorBoundary'
 import { isLicensedDeploy } from '@/config'
-import { PublicChatPage } from '@/pages/PublicChatPage'
-import { PublicWikiGraphPage } from '@/pages/PublicWikiGraphPage'
-import { PublicMemosPage } from '@/pages/PublicMemosPage'
-import { PublicSubmitMemoPage } from '@/pages/PublicSubmitMemoPage'
 import '@/index.css'
+
+const LoginPage = lazy(() => import('@/pages/LoginPage').then((m) => ({ default: m.LoginPage })))
+const ForgotPasswordPage = lazy(() =>
+    import('@/pages/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage }))
+)
+const ResetPasswordPage = lazy(() =>
+    import('@/pages/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage }))
+)
+const SignupFlow = lazy(() => import('@/components/SignupFlow').then((m) => ({ default: m.SignupFlow })))
+const UpgradePromptDialog = lazy(() =>
+    import('@/components/Subscription/UpgradePromptDialog').then((m) => ({ default: m.UpgradePromptDialog }))
+)
+const PublicChatPage = lazy(() => import('@/pages/PublicChatPage').then((m) => ({ default: m.PublicChatPage })))
+const PublicWikiGraphPage = lazy(() =>
+    import('@/pages/PublicWikiGraphPage').then((m) => ({ default: m.PublicWikiGraphPage }))
+)
+const PublicMemosPage = lazy(() => import('@/pages/PublicMemosPage').then((m) => ({ default: m.PublicMemosPage })))
+const PublicSubmitMemoPage = lazy(() =>
+    import('@/pages/PublicSubmitMemoPage').then((m) => ({ default: m.PublicSubmitMemoPage }))
+)
 
 const PrivateRoute = ({ children }: { children: React.ReactNode }) => {
     const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
@@ -43,14 +56,27 @@ const PublicRoute = ({ children }: { children: React.ReactNode }) => {
     return isAuthenticated ? <Navigate to="/" /> : children
 }
 
+const routeFallback = (
+    <div className="flex min-h-screen items-center justify-center" role="status" aria-live="polite">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground" />
+    </div>
+)
+
 function App() {
     const initializeAuth = useAuthStore((state) => state.initializeAuth)
     const firstLoad = useAuthStore((state) => state.firstLoad)
     const { open, message, currentUsage, limit, hidePrompt } = useUpgradePromptStore()
+    const [upgradeDialogMounted, setUpgradeDialogMounted] = useState(false)
 
     useEffect(() => {
         initializeAuth()
     }, [initializeAuth])
+
+    useEffect(() => {
+        if (open) {
+            setUpgradeDialogMounted(true)
+        }
+    }, [open])
 
     if (firstLoad) {
         return null
@@ -59,7 +85,9 @@ function App() {
     // TODO: add catch-all route
     return (
         <Router>
-            <Routes>
+            <RouteErrorBoundary>
+                <Suspense fallback={routeFallback}>
+                    <Routes>
                 <Route
                     path="/login"
                     element={
@@ -102,14 +130,22 @@ function App() {
                         element={<PrivateRoute>{route.component()}</PrivateRoute>}
                     />
                 ))}
-            </Routes>
-            <UpgradePromptDialog
-                open={open}
-                onOpenChange={hidePrompt}
-                message={message}
-                currentUsage={currentUsage}
-                limit={limit}
-            />
+                    </Routes>
+                </Suspense>
+            </RouteErrorBoundary>
+            {upgradeDialogMounted && (
+                <RouteErrorBoundary fallback={null}>
+                    <Suspense fallback={null}>
+                        <UpgradePromptDialog
+                            open={open}
+                            onOpenChange={hidePrompt}
+                            message={message}
+                            currentUsage={currentUsage}
+                            limit={limit}
+                        />
+                    </Suspense>
+                </RouteErrorBoundary>
+            )}
         </Router>
     )
 }
