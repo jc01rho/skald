@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { ChatMessage as ChatMessageType, useChatStore } from '@/stores/chatStore'
 import { User, Bot } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
@@ -7,7 +8,7 @@ interface ChatMessageProps {
     message: ChatMessageType
 }
 
-export const ChatMessage = ({ message }: ChatMessageProps) => {
+export const ChatMessage = memo(({ message }: ChatMessageProps) => {
     const referencesEnabled = useChatStore((state) => state.ragConfig.referencesEnabled)
     const isUser = message.role === 'user'
     const isAssistant = message.role === 'assistant'
@@ -34,4 +35,4 @@ export const ChatMessage = ({ message }: ChatMessageProps) => {
             </div>
         </div>
     )
-}
+})

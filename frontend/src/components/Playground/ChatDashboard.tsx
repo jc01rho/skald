@@ -15,20 +15,19 @@ import { RetrievalInfo } from './RetrievalInfo'
 import './Playground.scss'
 
 export const ChatDashboard = () => {
-    const { currentProject } = useProjectStore()
-    const {
-        systemPrompt,
-        setSystemPrompt,
-        llmProvider,
-        setLlmProvider,
-        ragConfig,
-        setRagConfig,
-        filters,
-        addFilter,
-        updateFilter,
-        removeFilter,
-    } = useChatStore()
-    const { availableProviders, fetchProviders } = useLLMConfigStore()
+    const currentProject = useProjectStore((state) => state.currentProject)
+    const systemPrompt = useChatStore((state) => state.systemPrompt)
+    const setSystemPrompt = useChatStore((state) => state.setSystemPrompt)
+    const llmProvider = useChatStore((state) => state.llmProvider)
+    const setLlmProvider = useChatStore((state) => state.setLlmProvider)
+    const ragConfig = useChatStore((state) => state.ragConfig)
+    const setRagConfig = useChatStore((state) => state.setRagConfig)
+    const filters = useChatStore((state) => state.filters)
+    const addFilter = useChatStore((state) => state.addFilter)
+    const updateFilter = useChatStore((state) => state.updateFilter)
+    const removeFilter = useChatStore((state) => state.removeFilter)
+    const availableProviders = useLLMConfigStore((state) => state.availableProviders)
+    const fetchProviders = useLLMConfigStore((state) => state.fetchProviders)
     const [isConfigOpen, setIsConfigOpen] = useState(false)
 
     useEffect(() => {

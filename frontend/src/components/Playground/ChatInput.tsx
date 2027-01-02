@@ -6,7 +6,9 @@ import { useChatStore } from '@/stores/chatStore'
 
 export const ChatInput = () => {
     const [inputValue, setInputValue] = useState('')
-    const { sendMessage, isLoading, isStreaming } = useChatStore()
+    const sendMessage = useChatStore((state) => state.sendMessage)
+    const isLoading = useChatStore((state) => state.isLoading)
+    const isStreaming = useChatStore((state) => state.isStreaming)
     const inputRef = useRef<HTMLInputElement>(null)
 
     useEffect(() => {

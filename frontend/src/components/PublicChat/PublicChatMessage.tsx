@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { PublicChatMessage as PublicChatMessageType } from '@/stores/publicChatStore'
 import ReactMarkdown from 'react-markdown'
 import { parseContentWithReferences } from '@/components/utils/citationMarkdown'
@@ -7,7 +8,7 @@ interface PublicChatMessageProps {
     referencesEnabled?: boolean
 }
 
-export const PublicChatMessage = ({ message, referencesEnabled = false }: PublicChatMessageProps) => {
+export const PublicChatMessage = memo(({ message, referencesEnabled = false }: PublicChatMessageProps) => {
     const isAssistant = message.role === 'assistant'
 
     const shouldShowReferences = isAssistant && referencesEnabled && message.references
@@ -24,4 +25,4 @@ export const PublicChatMessage = ({ message, referencesEnabled = false }: Public
             </div>
         </div>
     )
-}
+})
