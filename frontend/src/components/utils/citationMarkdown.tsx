@@ -61,12 +61,15 @@ function processChildren(children: any, references: ReferencesMap): any {
     return children
 }
 
-export function parseContentWithReferences(content: string, references?: ReferencesMap) {
-    if (!references || Object.keys(references).length === 0) {
-        return <ReactMarkdown>{content}</ReactMarkdown>
-    }
+const citationComponentsCache = new WeakMap<ReferencesMap, any>()
 
-    const normalizedContent = normalizeCitationSpacing(content)
+// One components object per references map: new inline component types would remount every
+// cited paragraph on each streamed token.
+function getCitationComponents(references: ReferencesMap) {
+    const cached = citationComponentsCache.get(references)
+    if (cached) {
+        return cached
+    }
 
     const components = {
         p: ({ children }: any) => <p>{processChildren(children, references)}</p>,
@@ -75,6 +78,16 @@ export function parseContentWithReferences(content: string, references?: Referen
         em: ({ children }: any) => <em>{processChildren(children, references)}</em>,
         code: ({ children }: any) => <code>{processChildren(children, references)}</code>,
     }
+    citationComponentsCache.set(references, components)
+    return components
+}
 
-    return <ReactMarkdown components={components}>{normalizedContent}</ReactMarkdown>
+export function parseContentWithReferences(content: string, references?: ReferencesMap) {
+    if (!references || Object.keys(references).length === 0) {
+        return <ReactMarkdown>{content}</ReactMarkdown>
+    }
+
+    const normalizedContent = normalizeCitationSpacing(content)
+
+    return <ReactMarkdown components={getCitationComponents(references)}>{normalizedContent}</ReactMarkdown>
 }

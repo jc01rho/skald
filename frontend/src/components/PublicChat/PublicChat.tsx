@@ -12,8 +12,7 @@ interface PublicChatProps {
 }
 
 export const PublicChat = ({ slug, logoUrl, title }: PublicChatProps) => {
-    const messages = usePublicChatStore((state) => state.messages)
-    const hasMessages = messages.length > 0
+    const hasMessages = usePublicChatStore((state) => state.messages.length > 0)
     const [isDarkMode, setIsDarkMode] = useState(() => {
         if (typeof window !== 'undefined') {
             return localStorage.getItem('public-chat-dark-mode') === 'true'

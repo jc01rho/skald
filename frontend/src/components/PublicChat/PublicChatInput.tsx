@@ -8,7 +8,9 @@ interface PublicChatInputProps {
 
 export const PublicChatInput = ({ slug }: PublicChatInputProps) => {
     const [inputValue, setInputValue] = useState('')
-    const { sendMessage, isLoading, isStreaming } = usePublicChatStore()
+    const sendMessage = usePublicChatStore((state) => state.sendMessage)
+    const isLoading = usePublicChatStore((state) => state.isLoading)
+    const isStreaming = usePublicChatStore((state) => state.isStreaming)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
 
     useEffect(() => {
