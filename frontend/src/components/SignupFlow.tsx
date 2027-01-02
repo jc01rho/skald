@@ -9,19 +9,12 @@ import { UserDetails } from '@/stores/authStore'
 import { SelfHostedWelcomePage } from '@/pages/SelfHostedWelcomePage'
 import { OnboardingWizard } from '@/components/GettingStarted/OnboardingWizard'
 import { isSelfHostedDeploy } from '@/config'
+import { SignupFlowStep } from './SignupFlowStep'
+
+export { SignupFlowStep }
 
 interface SignupFlowProps {
     currentStep: SignupFlowStep
-}
-
-export enum SignupFlowStep {
-    Signup = 'signup',
-    VerifyEmail = 'verify-email',
-    CompleteProfile = 'complete-profile',
-    CreateOrganization = 'create-organization',
-    Onboarding = 'onboarding',
-    SelfHostedWelcome = 'self-hosted-welcome',
-    Complete = 'complete',
 }
 
 const signupSteps = [

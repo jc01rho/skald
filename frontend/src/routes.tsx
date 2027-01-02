@@ -1,18 +1,34 @@
+import { lazy } from 'react'
 import { Navigate } from 'react-router-dom'
-import { OrganizationPage } from '@/pages/OrganizationPage'
-import { ProjectSettingsPage } from '@/pages/ProjectSettingsPage'
-import { GettingStartedPage } from '@/pages/GettingStartedPage'
-import { MemosPage } from '@/pages/MemosPage'
-import { ChatsPage } from '@/pages/ChatsPage'
-import { PlaygroundChatPage } from '@/pages/PlaygroundChatPage'
-import { PlaygroundSearchPage } from '@/pages/PlaygroundSearchPage'
-import { ExperimentsPage } from '@/pages/ExperimentsPage'
-import { DatasetsPage } from '@/pages/DatasetsPage'
-import { SubscriptionPage } from '@/pages/SubscriptionPage'
-import { AdminPage } from '@/pages/AdminPage'
-import { MemoSubmissionsPage } from '@/pages/MemoSubmissionsPage'
 import { isSelfHostedDeploy } from '@/config'
-import { OnboardingWizard } from './components/GettingStarted/OnboardingWizard'
+
+const GettingStartedPage = lazy(() =>
+    import('@/pages/GettingStartedPage').then((m) => ({ default: m.GettingStartedPage }))
+)
+const OnboardingWizard = lazy(() =>
+    import('@/components/GettingStarted/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard }))
+)
+const OrganizationPage = lazy(() => import('@/pages/OrganizationPage').then((m) => ({ default: m.OrganizationPage })))
+const ProjectSettingsPage = lazy(() =>
+    import('@/pages/ProjectSettingsPage').then((m) => ({ default: m.ProjectSettingsPage }))
+)
+const MemosPage = lazy(() => import('@/pages/MemosPage').then((m) => ({ default: m.MemosPage })))
+const MemoSubmissionsPage = lazy(() =>
+    import('@/pages/MemoSubmissionsPage').then((m) => ({ default: m.MemoSubmissionsPage }))
+)
+const ChatsPage = lazy(() => import('@/pages/ChatsPage').then((m) => ({ default: m.ChatsPage })))
+const PlaygroundChatPage = lazy(() =>
+    import('@/pages/PlaygroundChatPage').then((m) => ({ default: m.PlaygroundChatPage }))
+)
+const PlaygroundSearchPage = lazy(() =>
+    import('@/pages/PlaygroundSearchPage').then((m) => ({ default: m.PlaygroundSearchPage }))
+)
+const ExperimentsPage = lazy(() => import('@/pages/ExperimentsPage').then((m) => ({ default: m.ExperimentsPage })))
+const DatasetsPage = lazy(() => import('@/pages/DatasetsPage').then((m) => ({ default: m.DatasetsPage })))
+const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })))
+const SubscriptionPage = lazy(() =>
+    import('@/pages/SubscriptionPage').then((m) => ({ default: m.SubscriptionPage }))
+)
 
 const RootRedirect = () => {
     return <Navigate to="/projects/get-started" />
