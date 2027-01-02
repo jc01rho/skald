@@ -8,7 +8,7 @@ jest.mock('@/settings', () => ({
 }))
 
 jest.mock('@/di', () => {
-    const em = { getConnection: () => ({ execute: mockExecute }) }
+    const em = { getConnection: () => ({ execute: mockExecute }), getTransactionContext: () => undefined }
     return { DI: { em: { ...em, transactional: async (callback: (tx: typeof em) => unknown) => callback(em) } } }
 })
 

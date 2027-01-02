@@ -46,10 +46,10 @@ function mockExecute(options: { vectorFails?: boolean; bm25Fails?: boolean } = {
     })
 
     const connection = { execute }
+    const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
     DI.em = {
         getConnection: () => connection,
-        transactional: async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
-            callback({ getConnection: () => connection }),
+        transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
     } as any
 
     return execute

@@ -8,7 +8,7 @@ jest.mock('../lib/ragCache', () => ({
 
 describe('HybridSearch vector arm query shape', () => {
     it('orders by ascending distance in a subquery and tunes HNSW inside the same transaction', async () => {
-        const execute = jest.fn(async (sql: string, _params?: unknown[]) => {
+        const execute = jest.fn(async (sql: string, _params?: unknown[], _method?: string, _ctx?: unknown) => {
             if (sql.includes('set_config')) {
                 return []
             }
@@ -27,9 +27,10 @@ describe('HybridSearch vector arm query shape', () => {
             return []
         })
         const connection = { execute }
+        const transactionContext = { id: 'tx-1' }
         const transactional = jest.fn(
-            async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
-                callback({ getConnection: () => connection })
+            async (callback: (em: { getConnection: () => typeof connection; getTransactionContext: () => unknown }) => Promise<unknown>) =>
+                callback({ getConnection: () => connection, getTransactionContext: () => transactionContext })
         )
         DI.em = { getConnection: () => connection, transactional } as any
 
@@ -55,5 +56,10 @@ describe('HybridSearch vector arm query shape', () => {
             String(call[0]).includes("set_config('hnsw.ef_search', ?, true)")
         )
         expect(efSearchCall?.[1]).toEqual(['150'])
+        const vectorCall = execute.mock.calls.find((call) => String(call[0]).includes('vector_score'))
+        expect(vectorCall?.[3]).toBe(transactionContext)
+        expect(efSearchCall?.[3]).toBe(transactionContext)
+        const tuningCall = execute.mock.calls.find((call) => String(call[0]).includes("set_config('hnsw.iterative_scan'"))
+        expect(tuningCall?.[3]).toBe(transactionContext)
     })
 })

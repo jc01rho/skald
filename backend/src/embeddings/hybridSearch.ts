@@ -264,13 +264,22 @@ export class HybridSearchService {
             const efSearch = Math.max(DEFAULT_HNSW_CONFIG.efSearch, topK * 2)
             const results = await DI.em.transactional(async (em) => {
                 const connection = em.getConnection()
+                const transactionContext = em.getTransactionContext()
                 // Transaction-local tuning on the same connection as the query. The DO block keeps an
                 // older pgvector (no `hnsw.iterative_scan`) from aborting the transaction.
                 await connection.execute(
-                    `DO $$ BEGIN PERFORM set_config('hnsw.iterative_scan', 'strict_order', true); EXCEPTION WHEN OTHERS THEN NULL; END $$`
+                    `DO $$ BEGIN PERFORM set_config('hnsw.iterative_scan', 'strict_order', true); EXCEPTION WHEN OTHERS THEN NULL; END $$`,
+                    [],
+                    'all',
+                    transactionContext
                 )
-                await connection.execute("SELECT set_config('hnsw.ef_search', ?, true)", [String(efSearch)])
-                return connection.execute<any[]>(sql, allParams)
+                await connection.execute(
+                    "SELECT set_config('hnsw.ef_search', ?, true)",
+                    [String(efSearch)],
+                    'all',
+                    transactionContext
+                )
+                return connection.execute<any[]>(sql, allParams, 'all', transactionContext)
             })
 
             return (results || []).map((row) => ({

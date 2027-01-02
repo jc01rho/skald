@@ -27,11 +27,11 @@ describe('HybridSearch manual submission metadata retrieval', () => {
             ]
         })
         const connection = { execute }
+        const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
 
         DI.em = {
             getConnection: () => connection,
-            transactional: async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
-                callback({ getConnection: () => connection }),
+            transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
         } as any
 
         const project = { uuid: 'project-1' } as any
@@ -68,11 +68,11 @@ describe('HybridSearch manual submission metadata retrieval', () => {
             ]
         })
         const connection = { execute }
+        const txEm = { getConnection: () => connection, getTransactionContext: () => undefined }
 
         DI.em = {
             getConnection: () => connection,
-            transactional: async (callback: (em: { getConnection: () => typeof connection }) => Promise<unknown>) =>
-                callback({ getConnection: () => connection }),
+            transactional: async (callback: (em: typeof txEm) => Promise<unknown>) => callback(txEm),
         } as any
 
         const project = { uuid: 'project-2' } as any
