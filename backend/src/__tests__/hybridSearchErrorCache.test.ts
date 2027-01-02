@@ -30,6 +30,12 @@ const bm25Row = {
 
 function mockExecute(options: { vectorFails?: boolean; bm25Fails?: boolean } = {}) {
     const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('extversion')) {
+            return [{ extversion: '0.7.4' }]
+        }
+        if (sql.includes('set_config')) {
+            return []
+        }
         if (sql.includes('vector_score')) {
             if (options.vectorFails) {
                 throw new Error('connection terminated unexpectedly')
@@ -42,7 +48,8 @@ function mockExecute(options: { vectorFails?: boolean; bm25Fails?: boolean } = {
         return [bm25Row]
     })
 
-    DI.em = { getConnection: () => ({ execute }) } as any
+    const connection = { execute, transactional: async (callback: (trx: string) => Promise<unknown>) => callback('tx') }
+    DI.em = { getConnection: () => connection } as any
 
     return execute
 }

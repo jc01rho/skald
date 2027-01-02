@@ -7,16 +7,20 @@ jest.mock('@/settings', () => ({
     EMBEDDING_V2_URL: 'http://embedding-v2.test',
 }))
 
-jest.mock('@/di', () => ({
-    DI: { em: { getConnection: () => ({ execute: mockExecute }) } },
-}))
+jest.mock('@/di', () => {
+    const connection = {
+        execute: mockExecute,
+        transactional: async (callback: (trx: string) => unknown) => callback('tx'),
+    }
+    return { DI: { em: { getConnection: () => connection } } }
+})
 
 jest.mock('@/agents/memoSummaryAgent', () => ({ memoSummaryAgent: { summarize: jest.fn() } }))
 jest.mock('@/agents/memoTagsAgent', () => ({ memoTagsAgent: { extractTags: jest.fn() } }))
 jest.mock('@/lib/chunkProcessor', () => ({ processChunksWithContext: jest.fn() }))
 
 import { EmbeddingService } from '@/services/embeddingService'
-import { cacheEmbedding, getEmbeddingCacheKeys } from '@/lib/ragCache'
+import { cacheEmbedding, getCachedEmbedding, getEmbeddingCacheKeys } from '@/lib/ragCache'
 import { memoChunkVectorSearch } from '@/embeddings/vectorSearch'
 import { HybridSearchService } from '@/embeddings/hybridSearch'
 import { createMemoChunks, generateMemoSummary } from '@/memoProcessingServer/memoOperations'
@@ -97,6 +101,36 @@ describe('Embedding (v2 only)', () => {
             })
             expect(result).toEqual([a, b])
             expect(JSON.parse(fetchMock.mock.calls[0][1].body).input).toHaveLength(2)
+        })
+
+        it('caches nothing when any embedding in the batch fails validation', async () => {
+            const good = unique('batch-good')
+            const bad = unique('batch-bad')
+            fetchMock.mockResolvedValueOnce(embeddingsResponse([vector(512), vector(511)]))
+
+            await expect(EmbeddingService.generateEmbeddingsBatch([good, bad], 'search')).rejects.toThrow(
+                /dimension mismatch/
+            )
+            await expect(getCachedEmbedding(good)).resolves.toBeNull()
+            await expect(getCachedEmbedding(bad)).resolves.toBeNull()
+        })
+
+        it('keeps result order when cached and uncached inputs are mixed', async () => {
+            const textA = unique('mix-a')
+            const textB = unique('mix-b')
+            const textC = unique('mix-c')
+            const a = vector(512, 0.11)
+            const b = vector(512, 0.22)
+            const c = vector(512, 0.33)
+            await cacheEmbedding(textA, a)
+            await cacheEmbedding(textC, c)
+            fetchMock.mockResolvedValueOnce(embeddingsResponse([b]))
+
+            const result = await EmbeddingService.generateEmbeddingsBatch([textA, textB, textC], 'search')
+
+            expect(result).toEqual([a, b, c])
+            expect(JSON.parse(fetchMock.mock.calls[0][1].body).input).toEqual(textB)
+            await expect(getCachedEmbedding(textB)).resolves.toEqual(b)
         })
 
         it('treats a wrong-dimension cached vector as a cache miss', async () => {

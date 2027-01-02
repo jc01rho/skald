@@ -1,9 +1,6 @@
 // this MUST come first to set the environment variables from .env
 import '@/settings'
 
-import { startExpressServer } from '@/expressServer'
-import { startMemoProcessingServer } from '@/memoProcessingServer'
-import { startWikiProcessingServer } from '@/wikiProcessingServer'
 import { logger } from '@/lib/logger'
 import { canConnectToPostgres } from '@/lib/postgresClient'
 import { canConnectToRedis } from '@/lib/redisClient'
@@ -33,10 +30,13 @@ const getModeFromArgs = (): string | null => {
 
     if (mode === 'express-server') {
         await canConnectToRedis()
+        const { startExpressServer } = await import('@/expressServer')
         startExpressServer()
     } else if (mode === 'memo-processing-server') {
+        const { startMemoProcessingServer } = await import('@/memoProcessingServer')
         startMemoProcessingServer()
     } else if (mode === 'wiki-processing-server') {
+        const { startWikiProcessingServer } = await import('@/wikiProcessingServer')
         startWikiProcessingServer()
     } else {
         logger.error({ mode }, 'Invalid mode')

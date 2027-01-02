@@ -5,6 +5,10 @@ import { logger } from '@/lib/logger'
 import { detectLanguage, Language } from '@/lib/languageDetector'
 import { cacheSearchResults, getCachedSearchResults } from '@/lib/ragCache'
 import { CHUNK_VECTOR_DISTANCE_SQL, CHUNK_VECTOR_PRESENCE_SQL } from '@/embeddings/vectorSearch'
+import { DEFAULT_HNSW_CONFIG } from '@/lib/hnswOptimization'
+
+// pgvector caps hnsw.ef_search at 1000; a larger set_config value fails the whole query.
+const HNSW_MAX_EF_SEARCH = 1000
 
 // RRF (Reciprocal Rank Fusion) constant - standard value from OneRAG
 const RRF_K = 60
@@ -232,23 +236,75 @@ export class HybridSearchService {
             whereClause += ' AND ' + whereConditions.join(' AND ')
         }
 
+        // pgvector only uses the HNSW index for an ascending `ORDER BY <distance> LIMIT n`, so the
+        // nearest rows are selected by distance first and the cosine score is derived outside.
         const sql = `
             SELECT
-                skald_memochunk.uuid,
-                skald_memochunk.chunk_content,
-                skald_memochunk.memo_uuid,
-                skald_memo.title AS memo_title,
-                skald_memo.metadata->>'doc_type' AS doc_type,
-                (1 - ${distanceSql}) as vector_score
-            FROM skald_memochunk
-            JOIN skald_memo ON skald_memochunk.memo_id = skald_memo.uuid
-            ${whereClause}
-            ORDER BY vector_score DESC
-            LIMIT ?
+                nearest.uuid,
+                nearest.chunk_content,
+                nearest.memo_uuid,
+                nearest.memo_title,
+                nearest.doc_type,
+                (1 - nearest.distance) as vector_score
+            FROM (
+                SELECT
+                    skald_memochunk.uuid,
+                    skald_memochunk.chunk_content,
+                    skald_memochunk.memo_uuid,
+                    skald_memo.title AS memo_title,
+                    skald_memo.metadata->>'doc_type' AS doc_type,
+                    ${distanceSql} AS distance
+                FROM skald_memochunk
+                JOIN skald_memo ON skald_memochunk.memo_id = skald_memo.uuid
+                ${whereClause}
+                ORDER BY distance
+                LIMIT ?
+            ) AS nearest
+            ORDER BY nearest.distance
         `
 
         try {
-            const results = await DI.em.getConnection().execute<any[]>(sql, allParams)
+            const efSearch = Math.min(
+                HNSW_MAX_EF_SEARCH,
+                Math.max(DEFAULT_HNSW_CONFIG.efSearch, topK * 2)
+            )
+            const connection = DI.em.getConnection()
+            const results = await connection.transactional(async (trx) => {
+                const extension = await connection.execute<{ extversion: string }[]>(
+                    `SELECT extversion FROM pg_extension WHERE extname = 'vector'`,
+                    [],
+                    'all',
+                    trx
+                )
+                const [majorVersion = 0, minorVersion = 0] = (extension[0]?.extversion ?? '0.0')
+                    .split('.')
+                    .map(Number)
+                const supportsIterativeScan = majorVersion > 0 || minorVersion >= 8
+
+                if (supportsIterativeScan) {
+                    // Transaction-local tuning on the same connection as the query, so an HNSW scan
+                    // keeps looking until the filter and LIMIT are satisfied (strict order).
+                    await connection.execute(
+                        "SELECT set_config('hnsw.iterative_scan', 'strict_order', true), set_config('hnsw.ef_search', ?, true)",
+                        [String(efSearch)],
+                        'all',
+                        trx
+                    )
+                    const indexed = await connection.execute<any[]>(sql, allParams, 'all', trx)
+                    if ((indexed?.length ?? 0) >= topK) {
+                        return indexed
+                    }
+                    logger.warn(
+                        { requested: topK, returned: indexed?.length ?? 0 },
+                        'Hybrid vector search returned fewer rows than requested; retrying with an exact scan'
+                    )
+                }
+
+                // Exact scan fallback: pgvector older than 0.8 has no iterative scan, and an HNSW
+                // scan that hits its tuple cap can return too few rows after the project filter.
+                await connection.execute("SELECT set_config('enable_indexscan', 'off', true)", [], 'all', trx)
+                return connection.execute<any[]>(sql, allParams, 'all', trx)
+            })
 
             return (results || []).map((row) => ({
                 uuid: row.uuid,

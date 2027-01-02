@@ -197,8 +197,12 @@ class EmbeddingService {
         const uncachedIndices: number[] = []
         const uncachedContents: string[] = []
 
+        const cachedEmbeddings = useCache
+            ? await Promise.all(contents.map((content) => this.getCachedValidEmbedding(content)))
+            : contents.map(() => null)
+
         for (let i = 0; i < contents.length; i++) {
-            const cached = useCache ? await this.getCachedValidEmbedding(contents[i]) : null
+            const cached = cachedEmbeddings[i]
             if (cached) {
                 results[i] = cached
             } else {
@@ -214,13 +218,15 @@ class EmbeddingService {
             )
 
             const rawEmbeddings = await this.requestEmbeddingsBatch(uncachedContents, endpoint)
+            const embeddingsToCache: Array<{ content: string; embedding: number[] }> = []
             for (let j = 0; j < uncachedIndices.length; j++) {
                 const embedding = this.validateEmbedding(rawEmbeddings[j])
                 results[uncachedIndices[j]] = embedding
                 if (useCache) {
-                    await cacheEmbedding(uncachedContents[j], embedding)
+                    embeddingsToCache.push({ content: uncachedContents[j], embedding })
                 }
             }
+            await Promise.all(embeddingsToCache.map(({ content, embedding }) => cacheEmbedding(content, embedding)))
         }
 
         return results as number[][]

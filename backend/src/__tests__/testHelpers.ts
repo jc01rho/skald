@@ -14,7 +14,7 @@ import { Chat } from '@/entities/Chat'
 
 export const createTestUser = async (orm: MikroORM, email: string, password: string): Promise<User> => {
     const em = orm.em.fork()
-    const hashedPassword = makePassword(password)
+    const hashedPassword = await makePassword(password)
     const user = em.create(User, {
         email,
         password: hashedPassword,

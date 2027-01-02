@@ -43,7 +43,7 @@ export const login = async (req: Request, res: Response) => {
         return res.status(401).json({ error: 'This account uses Google Sign-In. Please sign in with Google.' })
     }
 
-    if (!checkPassword(password, user.password)) {
+    if (!(await checkPassword(password, user.password))) {
         return res.status(401).json({ error: 'Invalid credentials' })
     }
 
@@ -111,7 +111,7 @@ const createUser = async (req: Request, res: Response) => {
         })
     }
 
-    const hashedPassword = makePassword(password)
+    const hashedPassword = await makePassword(password)
     const user = DI.users.create({
         email: normalizedEmail,
         password: hashedPassword,
@@ -180,13 +180,13 @@ const changePassword = async (req: Request, res: Response) => {
         })
     }
 
-    if (!checkPassword(old_password, user.password)) {
+    if (!(await checkPassword(old_password, user.password))) {
         return res.status(400).json({
             error: 'Wrong password.',
         })
     }
 
-    const hashedPassword = makePassword(new_password)
+    const hashedPassword = await makePassword(new_password)
     user.password = hashedPassword
     await DI.em.persistAndFlush(user)
 

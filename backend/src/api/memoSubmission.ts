@@ -880,7 +880,10 @@ export const getPublicMemo = async (req: Request, res: Response) => {
         DI.memoContents.findOne({ memo }),
         DI.memoSummaries.findOne({ memo }),
         DI.memoTags.find({ memo }),
-        DI.memoChunks.find({ memo }, { orderBy: { chunk_index: 'asc' } }),
+        DI.memoChunks.find(
+            { memo },
+            { orderBy: { chunk_index: 'asc' }, fields: ['uuid', 'chunk_content', 'chunk_index'] }
+        ),
     ])
 
     return res.status(200).json({
