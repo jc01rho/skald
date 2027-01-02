@@ -1,9 +1,10 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useAuthStore } from '@/stores/authStore'
 import { SignupFlowStep } from '@/components/SignupFlowStep'
 import { privateRoutes } from '@/routes'
 import { useUpgradePromptStore } from '@/stores/upgradePromptStore'
+import { RouteErrorBoundary } from '@/components/RouteErrorBoundary'
 import { isLicensedDeploy } from '@/config'
 import '@/index.css'
 
@@ -55,14 +56,27 @@ const PublicRoute = ({ children }: { children: React.ReactNode }) => {
     return isAuthenticated ? <Navigate to="/" /> : children
 }
 
+const routeFallback = (
+    <div className="flex min-h-screen items-center justify-center" role="status" aria-live="polite">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground" />
+    </div>
+)
+
 function App() {
     const initializeAuth = useAuthStore((state) => state.initializeAuth)
     const firstLoad = useAuthStore((state) => state.firstLoad)
     const { open, message, currentUsage, limit, hidePrompt } = useUpgradePromptStore()
+    const [upgradeDialogMounted, setUpgradeDialogMounted] = useState(false)
 
     useEffect(() => {
         initializeAuth()
     }, [initializeAuth])
+
+    useEffect(() => {
+        if (open) {
+            setUpgradeDialogMounted(true)
+        }
+    }, [open])
 
     if (firstLoad) {
         return null
@@ -71,8 +85,9 @@ function App() {
     // TODO: add catch-all route
     return (
         <Router>
-            <Suspense fallback={null}>
-                <Routes>
+            <RouteErrorBoundary>
+                <Suspense fallback={routeFallback}>
+                    <Routes>
                 <Route
                     path="/login"
                     element={
@@ -115,17 +130,22 @@ function App() {
                         element={<PrivateRoute>{route.component()}</PrivateRoute>}
                     />
                 ))}
-                </Routes>
-            </Suspense>
-            <Suspense fallback={null}>
-                <UpgradePromptDialog
-                    open={open}
-                    onOpenChange={hidePrompt}
-                    message={message}
-                    currentUsage={currentUsage}
-                    limit={limit}
-                />
-            </Suspense>
+                    </Routes>
+                </Suspense>
+            </RouteErrorBoundary>
+            {upgradeDialogMounted && (
+                <RouteErrorBoundary fallback={null}>
+                    <Suspense fallback={null}>
+                        <UpgradePromptDialog
+                            open={open}
+                            onOpenChange={hidePrompt}
+                            message={message}
+                            currentUsage={currentUsage}
+                            limit={limit}
+                        />
+                    </Suspense>
+                </RouteErrorBoundary>
+            )}
         </Router>
     )
 }

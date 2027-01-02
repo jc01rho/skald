@@ -10,6 +10,19 @@ import { isSelfHostedDeploy } from '@/config'
 
 const isLocalhost = window.location.hostname === 'localhost'
 
+const CHUNK_RELOAD_KEY = 'skald:chunk-reload-at'
+// Reload once when a lazy chunk fails to load (missing old asset after a deploy, transient network),
+// and ignore repeats within 10s so a persistently failing chunk cannot loop.
+window.addEventListener('vite:preloadError', (event) => {
+    const lastReloadAt = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+    if (Date.now() - lastReloadAt < 10000) {
+        return
+    }
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+    event.preventDefault()
+    window.location.reload()
+})
+
 if (!isLocalhost && !isSelfHostedDeploy) {
     Sentry.init({
         dsn: 'https://7354207998ee26186ca556d398da8f0a@o4509092419076096.ingest.de.sentry.io/4510255948496976',
