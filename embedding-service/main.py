@@ -890,37 +890,44 @@ async def v1_embeddings(request: OpenAIEmbedRequest):
         inputs = [request.input] if isinstance(request.input, str) else request.input
         usage = "storage"
 
+        embeddings: list[list[float]] = []
+
+        if EMBEDDING_PROVIDER == "local":
+            if embedding_model is None:
+                raise HTTPException(
+                    status_code=503, detail="Local embedding model not available"
+                )
+            # One encode call for the whole batch instead of a forward pass per input.
+            processed_inputs = [
+                preprocess_korean_query(content) if usage == "search" else content
+                for content in inputs
+            ]
+            if processed_inputs:
+                encoded = await run_in_threadpool(
+                    embedding_model.encode, processed_inputs
+                )
+                embeddings = [embedding.tolist() for embedding in encoded]
+        else:
+            for content in inputs:
+                if EMBEDDING_PROVIDER == "ollama":
+                    embedding = await get_ollama_embedding(content)
+                elif EMBEDDING_PROVIDER == "external":
+                    processed_content = (
+                        preprocess_korean_query(content) if usage == "search" else content
+                    )
+                    embedding = await get_external_embedding(processed_content)
+                elif EMBEDDING_PROVIDER == "gemini":
+                    embedding = await get_gemini_embedding(content, usage=usage)
+                else:
+                    raise HTTPException(
+                        status_code=501,
+                        detail=f"Provider {EMBEDDING_PROVIDER} not implemented",
+                    )
+                embeddings.append(embedding)
+
         results = []
         total_tokens = 0
-
-        for i, content in enumerate(inputs):
-            if EMBEDDING_PROVIDER == "ollama":
-                embedding = await get_ollama_embedding(content)
-            elif EMBEDDING_PROVIDER == "external":
-                processed_content = (
-                    preprocess_korean_query(content) if usage == "search" else content
-                )
-                embedding = await get_external_embedding(processed_content)
-            elif EMBEDDING_PROVIDER == "local":
-                if embedding_model is None:
-                    raise HTTPException(
-                        status_code=503, detail="Local embedding model not available"
-                    )
-                processed_content = (
-                    preprocess_korean_query(content) if usage == "search" else content
-                )
-                encoded = await run_in_threadpool(
-                    embedding_model.encode, processed_content
-                )
-                embedding = encoded.tolist()
-            elif EMBEDDING_PROVIDER == "gemini":
-                embedding = await get_gemini_embedding(content, usage=usage)
-            else:
-                raise HTTPException(
-                    status_code=501,
-                    detail=f"Provider {EMBEDDING_PROVIDER} not implemented",
-                )
-
+        for i, (content, embedding) in enumerate(zip(inputs, embeddings)):
             embedding = normalize_embedding(embedding)
 
             results.append(OpenAIEmbedData(embedding=embedding, index=i))
