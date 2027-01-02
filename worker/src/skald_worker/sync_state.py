@@ -284,6 +284,7 @@ class SyncStateManager:
         source: str,
         source_key: str,
         locator: str | None = None,
+        persist: bool = True,
     ) -> None:
         """Record a source identity observed during the active reconciliation run."""
         source_state = self.state.get_source(source)
@@ -293,7 +294,8 @@ class SyncStateManager:
         if locator:
             source_state.pending_locators[source_key] = locator
         self._dirty = True
-        self.save()
+        if persist:
+            self.save()
 
     def update_reconciliation_manifest(self, source: str, manifest: dict[str, Any]) -> None:
         """Persist resumable enumeration evidence for the active run."""

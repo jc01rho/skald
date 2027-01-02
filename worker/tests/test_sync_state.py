@@ -285,3 +285,19 @@ class TestSyncStateManager:
             assert source.pending_locators == {"spms:function:17": "SVR-17"}
             assert source.reconciliation_manifest["pages"] == [1]
             assert source.reconciliation_manifest["complete"] is False
+
+    def test_record_authoritative_presence_can_defer_save_until_the_page_is_done(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_file = Path(tmpdir) / "state.json"
+            manager = SyncStateManager(state_file)
+            manager.begin_authoritative_reconciliation("spms-functions", "run-1")
+            state_before = state_file.read_text()
+
+            manager.record_authoritative_presence("spms-functions", "spms:function:18", persist=False)
+
+            assert manager.state.sources["spms-functions"].pending_snapshot == ("spms:function:18",)
+            assert state_file.read_text() == state_before
+
+            manager.save()
+            restarted = SyncStateManager(state_file)
+            assert restarted.state.sources["spms-functions"].pending_snapshot == ("spms:function:18",)
