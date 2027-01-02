@@ -1048,6 +1048,7 @@ class DocsCollector:
                         source,
                         source_key,
                         locator=str(item.get("function_id") or item_id),
+                        persist=False,
                     )
                     seen.add(item_id)
                 try:

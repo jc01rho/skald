@@ -552,7 +552,7 @@ class JiraCollector:
             Skald memo data
         """
         # Ensure field mappings are loaded
-        self._load_field_mappings()
+        await asyncio.to_thread(self._load_field_mappings)
 
         title, content, metadata, tags = jira_issue_to_markdown(
             issue,
@@ -634,7 +634,7 @@ class JiraCollector:
         )
 
         # Ensure field mappings are loaded
-        self._load_field_mappings()
+        await asyncio.to_thread(self._load_field_mappings)
 
         # Convert to text for search
         title, content, _, _ = jira_issue_to_markdown(
@@ -696,7 +696,7 @@ class JiraCollector:
         """
         loop = asyncio.get_event_loop()
         issue = await loop.run_in_executor(self._executor, self._fetch_single_issue_sync, issue_key)
-        self._load_field_mappings()
+        await asyncio.to_thread(self._load_field_mappings)
         try:
             extra = await loop.run_in_executor(self._executor, self._fetch_all_comments_sync, issue_key)
         except Exception as exc:
